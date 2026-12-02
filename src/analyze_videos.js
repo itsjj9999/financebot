@@ -142,8 +142,25 @@ async function main () {
   )).then(results => results.some(found => !found))
   if (needsEngine) await checkEngineLogin()
   const analyses = []
+  const analyzed = []
+  const skipped = []
   for (const video of videos) {
-    analyses.push(await analyzeVideo(video, date, options.force))
+    try {
+      analyses.push(await analyzeVideo(video, date, options.force))
+      analyzed.push(video)
+    } catch (error) {
+      // A single flaky engine response (empty result, refusal, or non-JSON
+      // text) must not abort the whole daily run. Skip this item, keep the
+      // ones that succeeded, and let the brief build from those.
+      console.error(`Skipped (analysis failed): ${video.title} - ${error.message.split(/\r?\n/)[0]}`)
+      skipped.push(video)
+    }
+  }
+  if (!analyses.length) {
+    throw new Error(`No source items could be analyzed for ${date}; the engine failed on all ${videos.length}.`)
+  }
+  if (skipped.length) {
+    console.log(`\n${analyses.length} source item(s) analyzed; ${skipped.length} skipped after engine errors.`)
   }
 
   const manifest = {
@@ -151,7 +168,7 @@ async function main () {
     generatedAt: new Date().toISOString(),
     total: analyses.length,
     included: analyses.filter(isMarketRelevant).length,
-    analyses: videos.map(item => resolve(paths.analysis, 'evidence cards', date, item.sourceSlug, `${item.id}.json`))
+    analyses: analyzed.map(item => resolve(paths.analysis, 'evidence cards', date, item.sourceSlug, `${item.id}.json`))
   }
   const manifestPath = resolve(paths.analysis, 'evidence cards', date, 'manifest.json')
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8')

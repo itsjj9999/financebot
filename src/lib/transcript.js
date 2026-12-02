@@ -37,7 +37,7 @@ function run (args, { quiet = false } = {}) {
     child.on('error', reject)
     child.on('close', code => {
       if (code === 0) return resolvePromise({ stdout, stderr })
-      const useful = stderr.trim() || stdout.trim() || `yt-dlp exited with code ${code}`
+      const useful = meaningfulError(stderr) || stdout.trim() || `yt-dlp exited with code ${code}`
       reject(new Error(useful))
     })
     if (!quiet) {
@@ -51,6 +51,21 @@ function run (args, { quiet = false } = {}) {
 
 function sleep (milliseconds) {
   return new Promise(resolvePromise => setTimeout(resolvePromise, milliseconds))
+}
+
+// yt-dlp prints a Python-version "Deprecated Feature" warning as its first
+// stderr line, which would otherwise mask the real failure in skip logs. Pull
+// out the actual cause: a 429 throttle, an "ERROR:" line, or the last non-noise
+// line, so "Skipped:" tells the truth instead of a stale Python warning.
+function meaningfulError (stderr) {
+  const lines = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (lines.some(line => /429|Too Many Requests/i.test(line))) {
+    return 'YouTube throttled this request (HTTP 429) after all retries.'
+  }
+  const errorLine = lines.find(line => /^ERROR:/i.test(line))
+  if (errorLine) return errorLine.replace(/^ERROR:\s*/i, '')
+  const signal = lines.filter(line => !/deprecat|^WARNING/i.test(line))
+  return signal.length ? signal[signal.length - 1] : lines.join(' ')
 }
 
 // YouTube's subtitle throttle can persist for minutes once tripped, so the

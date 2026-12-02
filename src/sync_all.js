@@ -11,7 +11,10 @@ import { reportDate } from './lib/time.js'
 const root = resolve(import.meta.dirname, '..')
 
 function parseArgs (argv) {
-  const options = { limit: 6, lang: 'en', videoDelay: 15, sourceDelay: 30, podcastModel: 'base.en', podcasts: true, skipReddit: false }
+  // Defaults lean conservative: YouTube throttling here is partly IP-level, and
+  // 15s/30s reliably tripped HTTP 429s. 25s/45s trades a slower run for far
+  // fewer throttled skips. Override with --video-delay / --source-delay.
+  const options = { limit: 6, lang: 'en', videoDelay: 25, sourceDelay: 45, podcastModel: 'base.en', podcasts: true, skipReddit: false }
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index]
     if (value === '--limit') options.limit = Number(argv[++index])
@@ -171,7 +174,7 @@ async function combineDailyPackets (date, sources) {
 async function main () {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('Usage: npm run sync -- [--limit 6] [--lang en] [--video-delay 15] [--source-delay 30] [--podcast-model base.en] [--skip-podcasts] [--skip-reddit]')
+    console.log('Usage: npm run sync -- [--limit 6] [--lang en] [--video-delay 25] [--source-delay 45] [--podcast-model base.en] [--skip-podcasts] [--skip-reddit]')
     return
   }
 

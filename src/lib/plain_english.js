@@ -124,11 +124,13 @@ function firstSentence (text) {
 
 function truncateAtCleanBoundary (words, maxWords) {
   const clipped = words.slice(0, maxWords).join(' ')
+  // Only break on sentence-ending punctuation. Breaking on ";" used to leave a
+  // trailing semicolon that the renderer then turned into ";." — honest cuts end
+  // on a full stop or drop to the ellipsis path below.
   const boundary = Math.max(
     clipped.lastIndexOf('.'),
     clipped.lastIndexOf('!'),
-    clipped.lastIndexOf('?'),
-    clipped.lastIndexOf(';')
+    clipped.lastIndexOf('?')
   )
   if (boundary > -1) return clipped.slice(0, boundary + 1).trim()
   return tidyTruncated(clipped)
@@ -139,17 +141,20 @@ function shortenComplete (text, maxWords, fallback) {
   const words = wordsOf(text)
   if (words.length <= maxWords) return text
 
+  // Prefer the first complete sentence, and let it run well over the word cap
+  // rather than chop a thought in half. A slightly longer whole sentence always
+  // reads better — and more precisely — than a tidy fragment.
   const sentence = firstSentence(text)
-  if (sentence) {
-    const sentenceWords = wordsOf(sentence)
-    if (sentenceWords.length <= Math.max(maxWords + 8, Math.ceil(maxWords * 2.5))) return sentence
-  }
+  if (sentence && wordsOf(sentence).length <= maxWords * 2 + 12) return sentence
 
+  // No usable sentence inside the cap. Truncate, but keep the result only if it
+  // lands on real sentence punctuation; otherwise prefer the (longer) first
+  // sentence, and as a last resort mark the cut with an ellipsis instead of
+  // faking completeness with an appended period.
   const shortened = truncateAtCleanBoundary(words, maxWords)
-  if (shortened && !/\b(the|a|an|was|were|is|are|be|been|being|likely|with|into|from|because|and|or|but|to|of|in|on|by|for|despite|while|which|than|as|if|when|where)$/i.test(shortened)) {
-    return /[.!?]$/.test(shortened) ? shortened : `${shortened}.`
-  }
-  return fallback
+  if (/[.!?]$/.test(shortened)) return shortened
+  if (sentence) return sentence
+  return shortened ? `${shortened}…` : fallback
 }
 
 export function shortClean (value, maxWords = 18, fallback = 'Not clear from the videos.') {

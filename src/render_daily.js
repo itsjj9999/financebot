@@ -22,9 +22,9 @@ function shortenTitle (value, maxWords = 12) {
 }
 
 function withPeriod (value) {
-  const text = clean(value)
+  const text = clean(value).replace(/[;:,]+$/, '')
   if (!text) return 'Not enough evidence.'
-  return /[.!?]$/.test(text) ? text : `${text}.`
+  return /[.!?…]$/.test(text) ? text : `${text}.`
 }
 
 function upperFirst (value) {
@@ -78,7 +78,7 @@ function render (brief) {
 
   sections.push('', '## What moved?', '')
   for (const market of array(brief.markets).slice(0, 4)) {
-    sections.push(`- **${shortenTitle(market.asset, 7)}:** ${withPeriod(shorten(market.move, 8))} Why: ${withPeriod(shorten(market.why, 12))}`)
+    sections.push(`- **${shortenTitle(market.asset, 7)}:** ${withPeriod(shorten(market.move, 14))} Why: ${withPeriod(shorten(market.why, 12))}`)
   }
 
   sections.push('', '## Robotics & cyber', '')
@@ -116,7 +116,7 @@ function render (brief) {
   for (const game of games) {
     sections.push(`### ${shortenTitle(game.story, 10)}`, '')
     for (const player of array(game.players).slice(0, 3)) {
-      sections.push(`- **${upperFirst(shortenTitle(player.name, 5))}:** wants ${lowerFirst(withPeriod(shorten(player.wants, 10)))} Next: ${withPeriod(shorten(player.likely_move, 9))}`)
+      sections.push(`- **${upperFirst(shortenTitle(player.name, 5))}:** wants ${lowerFirst(withPeriod(shorten(player.wants, 16)))} Next: ${withPeriod(shorten(player.likely_move, 12))}`)
     }
     sections.push(`- **This changes if:** ${shorten(game.what_changes_the_game, 10)}`, '')
   }

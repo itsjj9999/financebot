@@ -116,6 +116,7 @@ Priorities:
 - robotics_cyber is facts only: what happened, who, and the number if given. No speculation, no market spin, no "why it matters".
 - If a robotics_cyber category has nothing in today's sources, return an empty array for it. Never invent robotics or cyber news to fill a slot.
 - For game theory, name only the important players and answer: "What do they want?" and "What will they probably do?"
+- Write each player's "wants" as a goal phrase that reads naturally right after the word "wants" (e.g. "to make Saudi Arabia pay", "lower gas prices before the vote"). Never start it with a bare verb like "make" or "keep".
 - Separate facts from inferred causes and speculation.
 - "Ignore this" and "do nothing" are valid conclusions.
 - Game theory means objectives, constraints, leverage, credible threats, and likely next moves.
