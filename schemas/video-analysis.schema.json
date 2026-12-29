@@ -1,210 +1,98 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "video",
-    "relevance",
-    "summary",
-    "facts",
-    "market_moves",
-    "forecasts",
-    "actors",
-    "companies",
-    "investor_view",
-    "lesson",
-    "source_quality"
-  ],
+  "required": ["relevance", "summary", "facts", "market_moves", "forecasts", "actors", "companies", "investor_view", "doubts"],
   "properties": {
-    "video": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["id", "title", "source", "published", "url"],
-      "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "source": { "type": "string" },
-        "published": { "type": "string" },
-        "url": { "type": "string" }
-      }
-    },
     "relevance": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["score", "include", "reason", "categories"],
+      "required": ["score", "include", "reason"],
       "properties": {
         "score": { "type": "integer", "minimum": 0, "maximum": 100 },
         "include": { "type": "boolean" },
-        "reason": { "type": "string" },
-        "categories": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 8
-        }
+        "reason": { "type": "string" }
       }
     },
-    "summary": {
-      "type": "array",
-      "items": { "type": "string" },
-      "minItems": 1,
-      "maxItems": 6
-    },
+    "summary": { "type": "array", "description": "The main points, most important first.", "minItems": 1, "maxItems": 5, "items": { "type": "string" } },
     "facts": {
       "type": "array",
+      "maxItems": 10,
       "items": {
         "type": "object",
-        "additionalProperties": false,
         "required": ["claim", "timestamp", "confidence"],
         "properties": {
           "claim": { "type": "string" },
-          "timestamp": { "type": "string" },
+          "timestamp": { "type": "string", "description": "A time shown in the item, such as 12:34." },
           "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
         }
-      },
-      "maxItems": 12
+      }
     },
     "market_moves": {
       "type": "array",
+      "maxItems": 8,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["asset", "direction", "magnitude", "cause", "cause_type", "timestamp"],
+        "required": ["asset", "direction", "magnitude", "cause", "cause_type"],
         "properties": {
           "asset": { "type": "string" },
           "direction": { "type": "string", "enum": ["up", "down", "flat", "mixed", "unknown"] },
-          "magnitude": { "type": "string" },
+          "magnitude": { "type": "string", "description": "The number as it was said, or an empty text." },
           "cause": { "type": "string" },
-          "cause_type": { "type": "string", "enum": ["reported", "inferred", "speculative", "unknown"] },
-          "timestamp": { "type": "string" }
+          "cause_type": { "type": "string", "enum": ["reported", "inferred", "speculative", "unknown"] }
         }
-      },
-      "maxItems": 12
+      }
     },
     "forecasts": {
       "type": "array",
+      "description": "Only when somebody really predicts something.",
+      "maxItems": 4,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "claim",
-          "speaker",
-          "horizon",
-          "confidence",
-          "evidence",
-          "confirming_signals",
-          "falsifying_signals",
-          "timestamp"
-        ],
+        "required": ["claim", "speaker", "horizon"],
         "properties": {
           "claim": { "type": "string" },
           "speaker": { "type": "string" },
-          "horizon": { "type": "string" },
-          "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
-          "evidence": { "type": "string" },
-          "confirming_signals": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 5
-          },
-          "falsifying_signals": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 5
-          },
-          "timestamp": { "type": "string" }
+          "horizon": { "type": "string" }
         }
-      },
-      "maxItems": 10
+      }
     },
     "actors": {
       "type": "array",
+      "description": "The main players in the story, only when there is a contest between them.",
+      "maxItems": 4,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "role", "objective", "constraints", "leverage", "likely_next_move", "confidence"],
+        "required": ["name", "objective", "likely_next_move"],
         "properties": {
           "name": { "type": "string" },
-          "role": { "type": "string" },
           "objective": { "type": "string" },
-          "constraints": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 5
-          },
-          "leverage": { "type": "string" },
-          "likely_next_move": { "type": "string" },
-          "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
+          "likely_next_move": { "type": "string" }
         }
-      },
-      "maxItems": 10
+      }
     },
     "companies": {
       "type": "array",
+      "maxItems": 8,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "ticker", "direction", "why", "thesis_impact", "metrics_to_watch"],
+        "required": ["name", "ticker", "direction", "why", "thesis_impact"],
         "properties": {
           "name": { "type": "string" },
-          "ticker": { "type": "string" },
+          "ticker": { "type": "string", "description": "Only if the item says it, otherwise an empty text." },
           "direction": { "type": "string", "enum": ["winner", "loser", "mixed", "watch"] },
           "why": { "type": "string" },
-          "thesis_impact": { "type": "string", "enum": ["none", "temporary", "potentially_material", "material", "unknown"] },
-          "metrics_to_watch": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 6
-          }
+          "thesis_impact": { "type": "string", "description": "How much this could change the company's long-term value.", "enum": ["none", "temporary", "potentially_material", "material", "unknown"] },
+          "metrics_to_watch": { "type": "array", "maxItems": 2, "items": { "type": "string" } }
         }
-      },
-      "maxItems": 12
+      }
     },
     "investor_view": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["signal_vs_noise", "thesis_change", "default_action", "risks", "questions"],
+      "required": ["signal_vs_noise", "risks", "questions"],
       "properties": {
-        "signal_vs_noise": { "type": "string" },
-        "thesis_change": { "type": "string" },
-        "default_action": { "type": "string", "enum": ["observe", "research", "review_position", "no_action"] },
-        "risks": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        },
-        "questions": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        }
+        "signal_vs_noise": { "type": "string", "description": "Will this still matter in a year? One or two sentences." },
+        "risks": { "type": "array", "maxItems": 3, "items": { "type": "string" } },
+        "questions": { "type": "array", "maxItems": 3, "items": { "type": "string" } }
       }
     },
-    "lesson": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["concept", "plain_english", "example", "quiz"],
-      "properties": {
-        "concept": { "type": "string" },
-        "plain_english": { "type": "string" },
-        "example": { "type": "string" },
-        "quiz": {
-          "type": "array",
-          "items": { "type": "string" },
-          "minItems": 1,
-          "maxItems": 3
-        }
-      }
-    },
-    "source_quality": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["caption_risk", "promotional_risk", "missing_context", "notes"],
-      "properties": {
-        "caption_risk": { "type": "string", "enum": ["low", "medium", "high"] },
-        "promotional_risk": { "type": "string", "enum": ["low", "medium", "high"] },
-        "missing_context": { "type": "string", "enum": ["low", "medium", "high"] },
-        "notes": { "type": "string" }
-      }
-    }
+    "doubts": { "type": "string", "description": "What makes this item less reliable, such as misheard numbers, advertising or a one-sided guest. Empty if nothing." }
   }
 }

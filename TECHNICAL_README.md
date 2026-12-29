@@ -1,245 +1,75 @@
-# Finance Video Tool - Technical Operator README
-
-This is a private CLI tool that turns YouTube captions, selected podcast episodes, and filtered Reddit headlines from finance/news sources into daily market-learning PDFs.
-
-It does not download YouTube video or audio. Podcast sources download same-day episode audio and transcribe it locally with faster-whisper.
-Reddit ingestion uses approved OAuth Data API access, never requests comments, and never opens outbound article pages. Reddit is restricted to cross-source topic comparison and cannot establish facts or thesis changes by itself.
-
-## Folder map
+# How it works
 
 ```text
-01 raw gathered text/        Raw YouTube captions and podcast transcripts
-02 daily source bundles/     Daily grouped transcript packets and sync manifests
-03 analysis and evidence/    Evidence cards, daily briefs, weekly reviews, company notes
-04 pdf raports/              Final PDFs for reading
-05 learning tracker/         Prediction journal, research candidates, company theses
+npm run daily                 src/daily.js
+  1. gather                   src/sync_all.js
+       podcasts               src/sync_podcasts.js -> tools/sync_podcasts.py
+       each YouTube channel   src/sync_channel.js
+       Reddit (if enabled)    src/sync_reddit.js
+  2. read and write           src/analyze.js
+       notes per item         src/analyze_videos.js
+       the brief and the PDF  src/analyze_daily.js
 ```
 
-Old pre-rename folders may be stored in:
+Every step can also be run on its own, and each one picks up where the last run
+stopped.
+
+## Where to change what
+
+| To change | Look in |
+| --- | --- |
+| The tone and the words | `src/lib/plain_language.js` |
+| What the AI notes about each item | the task in `src/analyze_videos.js`, the format in `schemas/video-analysis.schema.json` |
+| What the brief contains | the task in `src/analyze_daily.js`, the format in `schemas/daily-brief.schema.json` |
+| The order and headings of the page | `src/lib/daily_page.js` |
+| How the PDF looks | `src/lib/pdf.js` |
+| The markets in the price table | the list at the top of `src/lib/markets.js` |
+| The sources | `sources.json` |
+| Which model is used | `CLAUDE_MODEL` in `.env`, or `src/lib/claude.js` |
+| How old news may be | `MAX_NEWS_AGE` in `src/lib/project.js` |
+
+Broad channels can have `skipTitleKeywords` in `sources.json`, to skip titles that
+are clearly not about markets before anything is downloaded.
+
+## Folders
 
 ```text
-99 old folder backup - safe to delete later/
+01 raw gathered text/       Transcripts, one file per video or episode
+02 daily source bundles/    Only used for Reddit now; older files are kept
+03 analysis and evidence/   Notes per item, daily briefs, weekly reviews
+04 pdf raports/             The PDFs
+05 learning tracker/        Predictions and company notes
+.finance-video/state.json   What was downloaded, and what was missed
 ```
 
-## Setup
+## Rules that keep it reliable
 
-From the project root:
+These come from things that really went wrong. Please keep them.
 
-```powershell
-$env:YOUTUBE_DL_SKIP_PYTHON_CHECK='1'
-npm install
-npx codex login
+- **What goes into a brief is worked out from `state.json`,** not from what the
+  last run did (`itemsForBrief` in `src/lib/project.js`). It is everything from
+  that day, plus anything from the three days before that never reached a brief.
+- **Save after every item, and swap files in whole** (`writeJson`), so a closed
+  lid cannot lose or damage anything.
+- **A brief is written again only when it has not seen a useful item.** If the AI
+  fails, a good brief stays, and a backup version is replaced by the next run.
+- **Use the captions of what was really said.** YouTube also offers machine
+  translations under the same language code; their address contains `tlang=`. They
+  are often wrong, and downloading them is what caused the "HTTP 429" blocks.
+- **Saved paths are relative,** and older full paths are repaired by `localPath`.
+- **The AI that reads the news gets no tools.** Transcripts are written by
+  strangers, so it can only answer with text (`src/lib/claude.js`).
+- **Name the exact model.** A short name such as `opus` means whatever the
+  installed Claude program knows, which can be an old one.
+- **Prices come from a program, not from the AI.** The AI may explain the table,
+  but numbers for those markets are only taken from it.
+
+## Tests
+
+```bash
+npm test
 ```
 
-`npx codex login` is required for full AI synthesis using the user’s ChatGPT/Codex subscription.
-
-Podcast transcription requires FFmpeg plus a Python 3.12 virtual environment:
-
-```powershell
-winget install --source winget --id Gyan.FFmpeg.Essentials
-winget install --source winget --id Python.Python.3.12
-py -3.12 -m venv .venv-transcribe
-.\.venv-transcribe\Scripts\python.exe -m pip install faster-whisper
-```
-
-The first transcription downloads the Whisper model into the local Hugging Face cache. Default model is `base.en`.
-
-## Main commands
-
-Fetch new YouTube videos, fetch/transcribe same-day podcast episodes, analyze everything, and generate the daily PDF:
-
-```powershell
-npm run daily
-```
-
-Generate a raport from already gathered captions/evidence without fetching YouTube again:
-
-```powershell
-npm run raport
-```
-
-Generate a raport for a specific date:
-
-```powershell
-npm run raport -- --date YYYY-MM-DD
-```
-
-Use local fallback mode if Codex login/synthesis is unavailable:
-
-```powershell
-npm run raport -- --date YYYY-MM-DD --local
-```
-
-Force rebuild of the daily brief/raport:
-
-```powershell
-npm run raport -- --date YYYY-MM-DD --force
-```
-
-Sync only podcast episodes published today:
-
-```powershell
-npm run sync:podcasts
-```
-
-Use a larger local Whisper model for better podcast transcription:
-
-```powershell
-npm run sync:podcasts -- --podcast-model small.en
-```
-
-Run the old YouTube-only path:
-
-```powershell
-npm run daily -- --skip-podcasts
-```
-
-Run a syntax/sanity check:
-
-```powershell
-npm run check
-```
-
-## Source list
-
-Sources are configured in:
-
-```text
-sources.json
-```
-
-YouTube sources have:
-
-```json
-{
-  "type": "youtube",
-  "name": "Bloomberg Television",
-  "slug": "bloomberg-television",
-  "url": "https://www.youtube.com/@markets/videos"
-}
-```
-
-Broad channels can use `skipTitleKeywords` to skip obvious non-market videos before captions are downloaded.
-
-Podcast sources use RSS feed URLs:
-
-```json
-{
-  "type": "podcast",
-  "name": "FT News Briefing",
-  "slug": "ft-news-briefing",
-  "url": "https://feeds.acast.com/public/shows/73fe3ede-5c5c-4850-96a8-30db8dbae8bf"
-}
-```
-
-Reddit sources use subreddit names and factuality filters:
-
-```json
-{
-  "type": "reddit",
-  "name": "Reddit Economics",
-  "slug": "reddit-economics",
-  "subreddit": "Economics",
-  "externalOnly": true,
-  "allowedFlairs": ["News", "Research Summary", "Statistics"]
-}
-```
-
-All report-day boundaries use the timezone named by the `REPORT_TIME_ZONE` environment variable (any IANA zone name, e.g. `UTC`, `America/New_York`, `Europe/London`). It defaults to `UTC`.
-
-## Outputs
-
-Daily PDF:
-
-```text
-04 pdf raports/daily raports/YYYY-MM-DD/daily-market-raport-YYYY-MM-DD.pdf
-```
-
-Daily Markdown/JSON:
-
-```text
-03 analysis and evidence/daily briefs/YYYY-MM-DD/
-```
-
-Per-video evidence cards:
-
-```text
-03 analysis and evidence/evidence cards/YYYY-MM-DD/SOURCE/VIDEO_ID.json
-```
-
-Raw transcripts:
-
-```text
-01 raw gathered text/SOURCE/YYYY-MM-DD/
-```
-
-## Common problems
-
-### Codex is not signed in
-
-Run:
-
-```powershell
-npx codex login
-```
-
-Then retry the raport command.
-
-If a PDF is needed immediately, use:
-
-```powershell
-npm run raport -- --date YYYY-MM-DD --local
-```
-
-### YouTube HTTP 429 / Too Many Requests
-
-Run slower:
-
-```powershell
-npm run daily -- --video-delay 30 --source-delay 45
-```
-
-### No PDF was created
-
-Check whether evidence exists:
-
-```text
-03 analysis and evidence/evidence cards/YYYY-MM-DD/manifest.json
-```
-
-Then run:
-
-```powershell
-npm run raport -- --date YYYY-MM-DD --local
-```
-
-### Raport feels too dense
-
-The daily renderer is intentionally KISS-style. The formatting logic lives in:
-
-```text
-src/render_daily.js
-src/lib/plain_english.js
-src/lib/local_brief.js
-```
-
-The full AI synthesis prompt lives in:
-
-```text
-src/analyze_daily.js
-```
-
-## Maintenance notes
-
-- Do not edit generated JSON unless you know why.
-- Do not delete `.finance-video/state.json` unless you want the tool to forget which videos it already processed.
-- If folder names change, update `src/lib/project.js` first. Other scripts import folder paths from there.
-- Use `npm run check` after code changes.
-
-
-##weekly 
-npm run weekly -- --ending 2026-06-25
-
-  Important: it needs daily brief JSON files already created under:
-
-  03 analysis and evidence\daily briefs\YYYY-MM-DD\daily-market-brief.json
+This takes a few seconds, needs no internet and uses no AI. `test/pipeline.test.js`
+runs the real scripts in a temporary folder with a stand-in for Claude, and
+replays the ways the bot lost news in the past.

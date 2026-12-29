@@ -1,39 +1,24 @@
 #!/usr/bin/env node
 
-import { spawn } from 'node:child_process'
-import { join, resolve } from 'node:path'
+// Reads what was already gathered and writes the brief and the PDF.
+// Never downloads news. Used by "npm run raport", "npm run analyze" and "npm run daily".
 import process from 'node:process'
+import { runScript } from './lib/util.js'
 
-const root = resolve(import.meta.dirname, '..')
+const args = process.argv.slice(2)
 
-function run (script, args) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [join(root, 'src', script), ...args], {
-      cwd: root,
-      windowsHide: true,
-      stdio: 'inherit'
-    })
-    child.on('error', reject)
-    child.on('close', code => {
-      resolvePromise(code === 0)
-    })
-  })
-}
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(`Usage: npm run raport -- [--date YYYY-MM-DD] [--force] [--local]
 
-async function main () {
-  const args = process.argv.slice(2)
-  const localMode = args.includes('--local')
-  const videoArgs = localMode
-    ? args.filter(value => value !== '--force' && value !== '--local')
-    : args
-  if (!(await run('analyze_videos.js', videoArgs))) {
+Builds the brief and the PDF from news that was already gathered.
+--force  read every source again and write the brief again
+--local  do not use the AI: make a rough list from the notes already on disk`)
+} else {
+  try {
+    const ready = args.includes('--local') || await runScript('analyze_videos.js', args)
+    if (!ready || !(await runScript('analyze_daily.js', args))) process.exitCode = 1
+  } catch (error) {
+    console.error(`\nError: ${error.message}`)
     process.exitCode = 1
-    return
   }
-  if (!(await run('analyze_daily.js', args))) process.exitCode = 1
 }
-
-main().catch(error => {
-  console.error(`\nError: ${error.message}`)
-  process.exitCode = 1
-})

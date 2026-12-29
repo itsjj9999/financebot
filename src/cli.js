@@ -52,7 +52,8 @@ async function main () {
     url: options.url,
     lang: options.lang,
     outFolder: options.out,
-    dateFolder: options.dateFolder
+    dateFolder: options.dateFolder,
+    forChat: true
   })
 
   console.log(`\nCreated: ${destination}`)

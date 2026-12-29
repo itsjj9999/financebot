@@ -1,178 +1,123 @@
 #!/usr/bin/env node
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+// Lets the AI read every gathered item and write a note file ("evidence card") for each.
+import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import process from 'node:process'
-import { checkEngineLogin, runStructured } from './lib/engine.js'
-import {
-  latestDailyDate,
-  parseTranscriptMetadata,
-  root,
-  paths,
-  transcriptsForSyncDate,
-  exists
-} from './lib/project.js'
-import { isMarketRelevant, normalizeRelevanceScore } from './lib/relevance.js'
+import { askAi, checkEngineLogin } from './lib/engine.js'
+import { PLAIN_LANGUAGE } from './lib/plain_language.js'
+import { briefPath, cardPath, isTooOld, itemsForBrief, latestDailyDate, manifestPath, MAX_NEWS_AGE, portablePath, root } from './lib/project.js'
+import { isMarketRelevant } from './lib/relevance.js'
 import { validateReportDate } from './lib/time.js'
+import { exists, inParallel, readJson, writeJson } from './lib/util.js'
+
+const AT_ONCE = 4
+const MOST_ITEMS = 40 // every item uses a little of your AI subscription
 
 function parseArgs (argv) {
-  const options = { force: false, date: null }
+  const options = { force: false }
   for (let index = 0; index < argv.length; index += 1) {
-    const value = argv[index]
-    if (value === '--force') options.force = true
-    else if (value === '--date') options.date = validateReportDate(argv[++index])
-    else if (value === '--local') options.local = true
-    else if (value === '--help' || value === '-h') options.help = true
-    else throw new Error(`Unknown argument: ${value}`)
+    if (argv[index] === '--force') options.force = true
+    else if (argv[index] === '--date') options.date = validateReportDate(argv[++index])
+    else throw new Error(`Unknown argument: ${argv[index]}`)
   }
   return options
 }
 
-function cleanJsonText (text) {
-  return text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
+const REDDIT_RULES = `
+- This is a Reddit headline, not a checked news report. Leave facts, market_moves, forecasts, actors and companies empty, and say in "doubts" that it is unverified.`
+
+function readingTask (item, date, watched) {
+  return `Read one news item and write notes about it for a daily brief. Today is ${date}.
+
+${PLAIN_LANGUAGE}
+
+What to note:
+- Use only what the item says. Never add names, numbers, tickers or events from memory.
+- Keep numbers exactly as they were said, with what they are about.
+- Automatic captions mishear names and numbers. If one looks wrong, say so in "doubts".
+- Keep reported facts, opinions and forecasts apart.
+- relevance.score runs from 0 to 100: how useful the item is for a brief about the economy, markets, companies, world events that move prices, robotics or cyber attacks. Below 40 means: leave it out. In that case write one sentence in summary and leave every other list empty, because nobody will read them.
+- A real robotics development, a state-backed cyber operation or a named cyber incident counts as useful (60 or more), even without a link to markets.
+- The reader follows ${watched || 'no company in particular'}. If the item says something about one of these, add it to companies.
+- Leave a list empty when there is nothing to put in it.${item.sourceType === 'reddit' ? REDDIT_RULES : ''}
+
+About the item: ${JSON.stringify({ title: item.title, source: item.source, published: item.published, captions: item.captionSource })}`
 }
 
-async function analyzeVideo (item, date, force) {
-  const folder = resolve(paths.analysis, 'evidence cards', date, item.sourceSlug)
-  const output = resolve(folder, `${item.id}.json`)
-  if (!force && await exists(output)) {
-    console.log(`Already analyzed: ${item.title}`)
-    return JSON.parse(await readFile(output, 'utf8'))
+async function readItem (item, { date, force, format, watched }) {
+  const file = cardPath(item.day || date, item)
+  const saved = await readJson(file, null).catch(() => null) // a damaged file is made again
+  if (!force && saved?.relevance && saved.video) return { file, card: saved }
+
+  const transcript = (await readFile(item.transcript, 'utf8'))
+    .replace(/## Instructions for ChatGPT[\s\S]*?(?=## Timestamped transcript)/, '') // in files from older versions
+  const { answer, model } = await askAi({ task: readingTask(item, date, watched), material: transcript, format })
+  const card = {
+    video: { id: item.id, title: item.title, source: item.source, published: item.published, url: item.url },
+    ...answer,
+    readBy: model
   }
-
-  const transcript = await readFile(item.transcript, 'utf8')
-  const metadata = parseTranscriptMetadata(transcript, item)
-  const redditRules = metadata.sourceType === 'reddit'
-    ? `
-Reddit-specific restrictions:
-- This input is a headline/post signal, not an independently verified news report.
-- Do not place Reddit-only claims in facts, market_moves, forecasts, actors, or companies.
-- Use Reddit only to identify a topic that may corroborate or differ from other gathered sources.
-- Keep relevance.include=true only when the headline identifies a concrete market-relevant event.
-- Set source-quality missing context to high.
-- No comments or linked webpages were collected.`
-    : ''
-  const prompt = `Analyze one finance/news source item for an educational long-term investor.
-
-Return only JSON matching the supplied schema.
-
-Rules:
-- Use the transcript as the primary source.
-- Do not invent tickers, prices, percentages, speakers, or events.
-- Timestamp fields must use a timestamp shown in the transcript, such as "12:34".
-- Distinguish reported facts, interpretation, and forecasts.
-- Score relevance to markets, economics, companies, investing, strategically important geopolitics, robotics and automation, cyberwarfare, or major cyber incidents (breaches, hacks, ransomware, outages).
-- Relevance score must be on a 0-100 scale, where 0 means no market value and 100 means extremely useful for a market/investing daily brief.
-- Treat a concrete robotics/automation development, a cyberwarfare or state-cyber operation, or a named cyber incident as relevant: set relevance.include=true and score it at least 60, even when there is no direct market or ticker angle.
-- Otherwise set relevance.include=false when the video offers little useful market, investing, robotics, or cyber information.
-- Actor analysis is game theory: identify what each player wants, constraints, leverage, and likely next move.
-- "Likely next move" must be cautious and confidence-rated.
-- The long-term investor default should often be observe or no_action.
-- Keep explanations plain, compact, and free of business jargon.
-- Extract forecasts only when somebody actually predicts a future outcome.
-- Caption source is "${metadata.captionSource}". Increase caption risk when it is auto-generated.
-${redditRules}
-
-Source metadata:
-${JSON.stringify(metadata)}`
-
-  await mkdir(folder, { recursive: true })
-  console.log(`Analyzing source: ${item.title}`)
-  await runStructured({
-    prompt,
-    input: transcript,
-    schema: resolve(root, 'schemas', 'video-analysis.schema.json'),
-    output
-  })
-  const analysis = normalizeRelevanceScore(JSON.parse(cleanJsonText(await readFile(output, 'utf8'))))
-  await writeFile(output, JSON.stringify(analysis, null, 2), 'utf8')
-  return analysis
+  await writeJson(file, card)
+  return { file, card }
 }
 
 async function main () {
   const options = parseArgs(process.argv.slice(2))
-  if (options.help) {
-    console.log('Usage: node ./src/analyze_videos.js [--date YYYY-MM-DD] [--force] [--local]')
+  const date = options.date || await latestDailyDate()
+  const brief = await readJson(briefPath(date), null)
+  if (brief && !brief.made && !brief.fallback && !options.force) {
+    console.log('This brief is from an older version and stays as it is. To write it again, add --force.')
     return
   }
-  const date = options.date || await latestDailyDate()
-  const runManifestPath = resolve(paths.dailyBundles, date, 'run-manifest.json')
-  let videos = []
-  if (await exists(runManifestPath)) {
-    const runManifest = JSON.parse(await readFile(runManifestPath, 'utf8'))
-    const all = await transcriptsForSyncDate(date)
-    const byId = new Map(all.map(item => [item.id, item]))
-    const candidates = []
-    for (const item of runManifest.created || []) {
-      const direct = item.transcript && await exists(item.transcript)
-        ? { ...item, syncedAt: item.syncedAt || runManifest.generatedAt }
-        : byId.get(item.id)
-      if (!direct) continue
-      if (!direct.title || !direct.url || !direct.published) {
-        const transcript = await readFile(direct.transcript, 'utf8')
-        Object.assign(direct, parseTranscriptMetadata(transcript, direct))
-      }
-      candidates.push(direct)
-    }
-    videos = candidates
-    if (!videos.length) {
-      const existingManifest = resolve(paths.analysis, 'evidence cards', date, 'manifest.json')
-      if (await exists(existingManifest)) {
-        console.log('No new source items in this sync; keeping the existing structured evidence.')
-        return
-      }
-      videos = all.slice(0, 12)
-      if (videos.length) {
-        console.log(`Migration mode: no new items, so the ${videos.length} most recently synced items will seed the learning system.`)
-      } else {
-        throw new Error(`No new source items were created by the ${date} sync.`)
-      }
-    }
-  } else {
-    const all = await transcriptsForSyncDate(date)
-    videos = all.slice(0, 12)
-    if (all.length > videos.length) {
-      console.log(`Migration mode: analyzing the 12 most recently synced videos out of ${all.length}.`)
-    }
+  const items = await itemsForBrief(date)
+  const old = items.filter(item => isTooOld(item.published, date))
+  const newestFirst = items.filter(item => !old.includes(item)).sort((a, b) => (b.published || '').localeCompare(a.published || ''))
+  let unread = 0
+  const fresh = []
+  for (const item of newestFirst) { // notes that are already on disk cost nothing, so they do not count
+    if ((!options.force && await exists(cardPath(item.day || date, item))) || ++unread <= MOST_ITEMS) fresh.push(item)
   }
-  if (!videos.length) throw new Error(`No newly synced source items were found for ${date}.`)
+  if (old.length) console.log(`Left out ${old.length} item(s) published more than ${MAX_NEWS_AGE} days before ${date}.`)
+  if (fresh.length < newestFirst.length) console.log(`Reading the newest ${fresh.length} of ${newestFirst.length} items.`)
+  if (!fresh.length) throw new Error(`There is no fresh news for ${date}. Run "npm run sync" first.`)
 
-  const needsEngine = options.force || await Promise.all(videos.map(video =>
-    exists(resolve(paths.analysis, 'evidence cards', date, video.sourceSlug, `${video.id}.json`))
-  )).then(results => results.some(found => !found))
-  if (needsEngine) await checkEngineLogin()
-  const analyses = []
-  const analyzed = []
-  const skipped = []
-  for (const video of videos) {
-    try {
-      analyses.push(await analyzeVideo(video, date, options.force))
-      analyzed.push(video)
-    } catch (error) {
-      // A single flaky engine response (empty result, refusal, or non-JSON
-      // text) must not abort the whole daily run. Skip this item, keep the
-      // ones that succeeded, and let the brief build from those.
-      console.error(`Skipped (analysis failed): ${video.title} - ${error.message.split(/\r?\n/)[0]}`)
-      skipped.push(video)
-    }
-  }
-  if (!analyses.length) {
-    throw new Error(`No source items could be analyzed for ${date}; the engine failed on all ${videos.length}.`)
-  }
-  if (skipped.length) {
-    console.log(`\n${analyses.length} source item(s) analyzed; ${skipped.length} skipped after engine errors.`)
-  }
-
-  const manifest = {
+  await checkEngineLogin()
+  const { companies } = await readJson(resolve(root, 'watchlist.json'), { companies: [] })
+  const settings = {
     date,
-    generatedAt: new Date().toISOString(),
-    total: analyses.length,
-    included: analyses.filter(isMarketRelevant).length,
-    analyses: analyzed.map(item => resolve(paths.analysis, 'evidence cards', date, item.sourceSlug, `${item.id}.json`))
+    force: options.force,
+    format: await readJson(resolve(root, 'schemas', 'video-analysis.schema.json')),
+    watched: companies.map(company => `${company.name} (${company.ticker})`).join(', ')
   }
-  const manifestPath = resolve(paths.analysis, 'evidence cards', date, 'manifest.json')
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8')
-  console.log(`\nStructured evidence manifest: ${manifestPath}`)
+
+  console.log(`Reading ${fresh.length} item(s), ${AT_ONCE} at a time...`)
+  let count = 0
+  let limitReached = false
+  const read = await inParallel(fresh, AT_ONCE, async item => {
+    const failed = `${item.source}: ${item.title}`
+    const earlier = cardPath(item.day || date, item)
+    if (limitReached) return await exists(earlier) ? { file: earlier } : { failed }
+    try {
+      const { file, card } = await readItem(item, settings)
+      count += 1
+      console.log(`${count}/${fresh.length} ${isMarketRelevant(card) ? 'useful    ' : 'not needed'} ${item.source}: ${item.title}`)
+      return { file }
+    } catch (error) {
+      count += 1
+      console.error(`${count}/${fresh.length} FAILED     ${failed}\n    ${error.message.split('\n')[0]}`)
+      if (/\blimit\b|credit|log(ged)? ?in/i.test(error.message)) limitReached = true
+      // A failed second try must not throw away the notes that were already there.
+      return await exists(earlier) ? { file: earlier } : { failed }
+    }
+  })
+
+  const files = read.filter(result => result.file).map(result => portablePath(result.file))
+  const failed = read.filter(result => result.failed).map(result => result.failed)
+  if (limitReached) console.log('Stopped early: your AI subscription is at its limit. Run the bot again later; finished items are kept.')
+  if (!files.length) throw new Error('The AI could not read any item. See the messages above.')
+  await writeJson(manifestPath(date), { date, generatedAt: new Date().toISOString(), analyses: files, failed })
+  if (failed.length) console.log(`${failed.length} item(s) could not be read. The next run tries them again.`)
 }
 
 main().catch(error => {

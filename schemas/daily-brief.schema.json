@@ -1,272 +1,160 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "date",
-    "sixty_second_summary",
-    "main_stories",
-    "markets",
-    "game_theory",
-    "historical_analogues",
-    "strategy_lab",
-    "winners_losers",
-    "long_term_investor",
-    "consensus_disagreement",
-    "robotics_cyber",
-    "daily_lesson",
-    "predictions_to_watch"
-  ],
+  "required": ["sixty_second_summary", "market_summary", "main_stories", "markets", "robotics_cyber", "long_term_investor", "winners_losers", "game_theory", "strategy_lab", "historical_analogues", "consensus_disagreement", "daily_lesson", "predictions_to_watch"],
   "properties": {
-    "date": { "type": "string" },
-    "sixty_second_summary": {
-      "type": "array",
-      "items": { "type": "string" },
-      "minItems": 3,
-      "maxItems": 5
-    },
+    "sixty_second_summary": { "type": "array", "description": "The three things to know today, most important first. One plain sentence each, at most 25 words.", "minItems": 3, "maxItems": 3, "items": { "type": "string" } },
+    "market_summary": { "type": "string", "description": "Two or three sentences for under the price table: how the markets are reacting and the reported reason, as you would tell a friend." },
     "main_stories": {
       "type": "array",
+      "description": "The three or four stories that matter most. Merge reports about the same event.",
+      "minItems": 1,
+      "maxItems": 4,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["headline", "what_happened", "why_it_matters", "confidence"],
+        "required": ["headline", "what_happened", "why_it_matters", "everyday_meaning", "confidence"],
         "properties": {
-          "headline": { "type": "string" },
-          "what_happened": { "type": "string" },
-          "why_it_matters": { "type": "string" },
-          "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
+          "headline": { "type": "string", "description": "At most 10 words, no finance words." },
+          "what_happened": { "type": "string", "description": "Two sentences at most: who did what, where and when." },
+          "why_it_matters": { "type": "string", "description": "One sentence." },
+          "everyday_meaning": { "type": "string", "description": "One sentence on how this can reach an ordinary household: fuel, food, loans, savings, pensions, jobs or travel. If it will not, write: Nothing you will notice for now." },
+          "confidence": { "type": "string", "description": "high only if several outlets agree on the main fact.", "enum": ["low", "medium", "high"] }
         }
-      },
-      "maxItems": 5
+      }
     },
     "markets": {
       "type": "array",
+      "description": "Why prices moved. Only moves for which a news item gives a reason; leave the others out.",
+      "maxItems": 5,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["asset", "move", "why", "cause_type", "next_signal"],
+        "required": ["asset", "move", "why", "cause_type"],
         "properties": {
           "asset": { "type": "string" },
-          "move": { "type": "string" },
-          "why": { "type": "string" },
-          "cause_type": { "type": "string", "enum": ["reported", "inferred", "speculative", "mixed"] },
-          "next_signal": { "type": "string" }
-        }
-      },
-      "maxItems": 10
-    },
-    "game_theory": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["story", "players", "key_tension", "what_changes_the_game"],
-        "properties": {
-          "story": { "type": "string" },
-          "players": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["name", "wants", "constraints", "leverage", "likely_move"],
-              "properties": {
-                "name": { "type": "string" },
-                "wants": { "type": "string" },
-                "constraints": { "type": "string" },
-                "leverage": { "type": "string" },
-                "likely_move": { "type": "string" }
-              }
-            },
-            "minItems": 2,
-            "maxItems": 5
-          },
-          "key_tension": { "type": "string" },
-          "what_changes_the_game": { "type": "string" }
-        }
-      },
-      "maxItems": 3
-    },
-    "historical_analogues": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["current_story", "episode", "similarities", "differences", "clues", "why_it_may_fail", "confidence"],
-        "properties": {
-          "current_story": { "type": "string" },
-          "episode": { "type": "string" },
-          "similarities": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 4
-          },
-          "differences": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 4
-          },
-          "clues": {
-            "type": "array",
-            "items": { "type": "string" },
-            "maxItems": 5
-          },
-          "why_it_may_fail": { "type": "string" },
-          "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
-        }
-      },
-      "maxItems": 3
-    },
-    "strategy_lab": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "setup",
-        "style",
-        "thesis",
-        "confirmation_required",
-        "invalidation",
-        "risk_control",
-        "why_not_to_trade"
-      ],
-      "properties": {
-        "setup": { "type": "string" },
-        "style": {
-          "type": "string",
-          "enum": ["trend", "mean_reversion", "event_driven", "relative_value", "avoid"]
-        },
-        "thesis": { "type": "string" },
-        "confirmation_required": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 5
-        },
-        "invalidation": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 5
-        },
-        "risk_control": { "type": "string" },
-        "why_not_to_trade": { "type": "string" }
-      }
-    },
-    "winners_losers": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "direction", "reason", "durability"],
-        "properties": {
-          "name": { "type": "string" },
-          "direction": { "type": "string", "enum": ["winner", "loser", "mixed", "watch"] },
-          "reason": { "type": "string" },
-          "durability": { "type": "string", "enum": ["temporary", "uncertain", "potentially_durable"] }
-        }
-      },
-      "maxItems": 10
-    },
-    "long_term_investor": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["what_changed", "what_did_not_change", "no_action_case", "research_tasks", "portfolio_risks"],
-      "properties": {
-        "what_changed": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        },
-        "what_did_not_change": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        },
-        "no_action_case": { "type": "string" },
-        "research_tasks": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        },
-        "portfolio_risks": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        }
-      }
-    },
-    "consensus_disagreement": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["agreement", "disagreement", "single_source_claims"],
-      "properties": {
-        "agreement": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        },
-        "disagreement": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
-        },
-        "single_source_claims": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 6
+          "move": { "type": "string", "description": "A few words, for example: up a little today." },
+          "why": { "type": "string", "description": "One or two sentences." },
+          "cause_type": { "type": "string", "enum": ["reported", "inferred", "speculative", "mixed"] }
         }
       }
     },
     "robotics_cyber": {
       "type": "object",
-      "additionalProperties": false,
+      "description": "Facts only: what happened, who, and the number if given. An empty list when there is nothing.",
       "required": ["robotics", "cyberwarfare", "cyber_incidents"],
       "properties": {
-        "robotics": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 4
-        },
-        "cyberwarfare": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 4
-        },
-        "cyber_incidents": {
-          "type": "array",
-          "items": { "type": "string" },
-          "maxItems": 4
+        "robotics": { "type": "array", "maxItems": 3, "items": { "type": "string" } },
+        "cyberwarfare": { "type": "array", "description": "State-backed cyber operations.", "maxItems": 3, "items": { "type": "string" } },
+        "cyber_incidents": { "type": "array", "description": "Breaches, hacks, ransomware, big outages.", "maxItems": 3, "items": { "type": "string" } }
+      }
+    },
+    "long_term_investor": {
+      "type": "object",
+      "required": ["no_action_case", "what_changed", "portfolio_risks", "research_tasks"],
+      "properties": {
+        "no_action_case": { "type": "string", "description": "Why doing nothing is sensible today, or what would have to happen before it is not." },
+        "what_changed": { "type": "array", "description": "What may still matter in a year.", "maxItems": 3, "items": { "type": "string" } },
+        "portfolio_risks": { "type": "array", "description": "What could go wrong from here.", "maxItems": 3, "items": { "type": "string" } },
+        "research_tasks": { "type": "array", "description": "One thing to look up or wait for, each with where or when.", "maxItems": 3, "items": { "type": "string" } }
+      }
+    },
+    "winners_losers": {
+      "type": "array",
+      "description": "Companies or groups helped or hurt today.",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["name", "direction", "reason"],
+        "properties": {
+          "name": { "type": "string" },
+          "direction": { "type": "string", "enum": ["winner", "loser", "mixed", "watch"] },
+          "reason": { "type": "string" }
         }
+      }
+    },
+    "game_theory": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["story", "players", "what_changes_the_game"],
+        "properties": {
+          "story": { "type": "string", "description": "A few words." },
+          "players": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "required": ["name", "wants", "likely_move"],
+              "properties": {
+                "name": { "type": "string" },
+                "wants": { "type": "string", "description": "A goal in a few words, for example: to bring fuel prices down before the vote." },
+                "likely_move": { "type": "string" }
+              }
+            }
+          },
+          "what_changes_the_game": { "type": "string" }
+        }
+      }
+    },
+    "strategy_lab": {
+      "type": "object",
+      "description": "One idea to learn from. It is an example, never advice.",
+      "required": ["thesis", "style", "confirmation_required", "invalidation", "why_not_to_trade"],
+      "properties": {
+        "thesis": { "type": "string" },
+        "style": { "type": "string", "description": "Use avoid when acting on it would be unwise, which is most days.", "enum": ["trend", "mean_reversion", "event_driven", "relative_value", "avoid"] },
+        "confirmation_required": { "type": "array", "description": "What would show the idea is right.", "maxItems": 2, "items": { "type": "string" } },
+        "invalidation": { "type": "array", "description": "What would show the idea is wrong.", "maxItems": 2, "items": { "type": "string" } },
+        "why_not_to_trade": { "type": "string" }
+      }
+    },
+    "historical_analogues": {
+      "type": "array",
+      "description": "Only episodes from allowed_historical_episodes, and only when the comparison really helps.",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["current_story", "episode", "similarities", "differences"],
+        "properties": {
+          "current_story": { "type": "string", "description": "A few words." },
+          "episode": { "type": "string" },
+          "similarities": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "type": "string" } },
+          "differences": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "type": "string" } }
+        }
+      }
+    },
+    "consensus_disagreement": {
+      "type": "object",
+      "required": ["agreement", "disagreement", "single_source_claims"],
+      "properties": {
+        "agreement": { "type": "array", "description": "What several outlets agree on.", "maxItems": 2, "items": { "type": "string" } },
+        "disagreement": { "type": "array", "description": "Where outlets or the sides in a story contradict each other.", "maxItems": 3, "items": { "type": "string" } },
+        "single_source_claims": { "type": "array", "description": "Important claims found in only one item. Name the source.", "maxItems": 4, "items": { "type": "string" } }
       }
     },
     "daily_lesson": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["concept", "explanation", "today_example", "quiz"],
+      "required": ["concept", "explanation", "today_example"],
       "properties": {
-        "concept": { "type": "string" },
-        "explanation": { "type": "string" },
-        "today_example": { "type": "string" },
-        "quiz": {
-          "type": "array",
-          "items": { "type": "string" },
-          "minItems": 2,
-          "maxItems": 3
-        }
+        "concept": { "type": "string", "description": "One finance word or idea from today's news." },
+        "explanation": { "type": "string", "description": "Explain it to a beginner in one or two sentences." },
+        "today_example": { "type": "string" }
       }
     },
     "predictions_to_watch": {
       "type": "array",
+      "description": "Things that can be checked with a clear yes or no on a date.",
+      "maxItems": 4,
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["claim", "horizon", "confirming_signal", "falsifying_signal"],
+        "required": ["claim", "due", "confirming_signal", "falsifying_signal"],
         "properties": {
           "claim": { "type": "string" },
-          "horizon": { "type": "string" },
+          "due": { "type": "string", "description": "The date to check it, as YYYY-MM-DD, at most three months away.", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
           "confirming_signal": { "type": "string" },
           "falsifying_signal": { "type": "string" }
         }
-      },
-      "maxItems": 8
+      }
     }
   }
 }

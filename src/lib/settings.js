@@ -1,32 +1,18 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { root } from './project.js'
+import { readJson, writeJson } from './util.js'
 
-export const settingsPath = resolve(root, '.finance-video', 'settings.json')
-
-async function readRaw () {
-  try {
-    return JSON.parse(await readFile(settingsPath, 'utf8'))
-  } catch (error) {
-    if (error.code === 'ENOENT') return {}
-    throw new Error(`Could not read ${settingsPath}: ${error.message}`)
-  }
-}
+const settingsPath = resolve(root, '.finance-video', 'settings.json')
 
 export async function loadSettings () {
-  const settings = await readRaw()
+  const settings = await readJson(settingsPath, {})
   return {
     redditEnabled: settings.redditEnabled === true,
-    // Saved analysis engine ("claude" or "codex"), or null if never chosen.
-    analysisEngine: settings.analysisEngine === 'claude' || settings.analysisEngine === 'codex'
-      ? settings.analysisEngine
-      : null
+    // The saved AI ("claude" or "codex"), or null if it was never chosen.
+    analysisEngine: ['claude', 'codex'].includes(settings.analysisEngine) ? settings.analysisEngine : null
   }
 }
 
 export async function saveSetting (key, value) {
-  const settings = await readRaw()
-  settings[key] = value
-  await mkdir(dirname(settingsPath), { recursive: true })
-  await writeFile(settingsPath, JSON.stringify(settings, null, 2), 'utf8')
+  await writeJson(settingsPath, { ...await readJson(settingsPath, {}), [key]: value })
 }

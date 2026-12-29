@@ -144,7 +144,6 @@ async function main () {
   await mkdir(rawFolder, { recursive: true })
   await mkdir(runFolder, { recursive: true })
   const created = []
-  const packets = new Map(sources.map(source => [source.slug, []]))
 
   for (const cluster of clusters) {
     const id = `reddit-${cluster.primary.id}`
@@ -162,22 +161,6 @@ async function main () {
       transcript: destination
     }
     created.push(record)
-    for (const item of cluster.items) {
-      const source = sources.find(candidate => candidate.subreddit.toLowerCase() === item.subreddit.toLowerCase())
-      if (source) packets.get(source.slug).push(markdown)
-    }
-  }
-
-  for (const source of sources) {
-    const items = [...new Set(packets.get(source.slug))]
-    if (!items.length) continue
-    await writeFile(join(runFolder, `${source.slug}-source.md`), [
-      `# Reddit daily source packet - ${options.date}`,
-      '',
-      'Reddit is a cross-check source. Headlines are unverified unless confirmed by another gathered source. Comments and linked webpages were not collected.',
-      '',
-      ...items.flatMap(item => ['---', '', item, ''])
-    ].join('\n'), 'utf8')
   }
 
   const summary = join(runFolder, 'reddit-sync-summary.json')
