@@ -1,35 +1,23 @@
 #!/usr/bin/env node
 
-import { spawn } from 'node:child_process'
-import { join, resolve } from 'node:path'
+// The whole daily job: gather the news, let the AI read it, write the brief.
 import process from 'node:process'
+import { reportDate } from './lib/time.js'
+import { runScript } from './lib/util.js'
 
-const root = resolve(import.meta.dirname, '..')
+const args = process.argv.slice(2)
+const force = args.includes('--force') ? ['--force'] : []
+const date = reportDate()
 
-function run (script, args) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [join(root, 'src', script), ...args], {
-      cwd: root,
-      windowsHide: true,
-      stdio: 'inherit'
-    })
-    child.on('error', reject)
-    child.on('close', code => {
-      resolvePromise(code === 0)
-    })
-  })
-}
-
-async function main () {
-  const args = process.argv.slice(2)
-  if (!(await run('sync_all.js', args))) {
-    process.exitCode = 1
-    return
+try {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage: npm run daily -- [--force] [any option of "npm run sync"]')
+  } else {
+    const done = await runScript('sync_all.js', args.filter(value => value !== '--force')) &&
+      await runScript('analyze.js', ['--date', date, ...force])
+    if (!done) process.exitCode = 1
   }
-  if (!(await run('analyze.js', []))) process.exitCode = 1
-}
-
-main().catch(error => {
+} catch (error) {
   console.error(`\nError: ${error.message}`)
   process.exitCode = 1
-})
+}

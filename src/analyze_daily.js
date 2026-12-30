@@ -1,170 +1,134 @@
 #!/usr/bin/env node
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+// Turns the day's notes into one brief, a readable page and a PDF.
+import { writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import process from 'node:process'
-import { checkEngineLogin, runStructured, engineName } from './lib/engine.js'
-import { updateCompanyLearning, updatePredictionJournal } from './lib/learning.js'
-import { latestDailyDate, root, paths, exists } from './lib/project.js'
-import { isMarketRelevant, normalizeRelevanceScore } from './lib/relevance.js'
-import { buildLocalDailyBrief } from './lib/local_brief.js'
-import { validateReportDate } from './lib/time.js'
-import { spawn } from 'node:child_process'
+import { buildBackupBrief } from './lib/backup_brief.js'
+import { renderDaily } from './lib/daily_page.js'
+import { askAi, checkEngineLogin } from './lib/engine.js'
+import { rememberPredictions, updateCompanyNotes } from './lib/learning.js'
+import { dayLabel, scanMarkets } from './lib/markets.js'
+import { makePdf } from './lib/pdf.js'
+import { PLAIN_LANGUAGE } from './lib/plain_language.js'
+import { briefPath, cardPath, itemsForBrief, latestDailyDate, loadCards, manifestPath, missedOn, paths, root } from './lib/project.js'
+import { isMarketRelevant } from './lib/relevance.js'
+import { reportDate, validateReportDate } from './lib/time.js'
+import { readJson, writeJson } from './lib/util.js'
 
 function parseArgs (argv) {
-  const options = { date: null, force: false, local: false }
+  const options = { force: false, local: false }
   for (let index = 0; index < argv.length; index += 1) {
-    const value = argv[index]
-    if (value === '--date') options.date = validateReportDate(argv[++index])
-    else if (value === '--force') options.force = true
-    else if (value === '--local') options.local = true
-    else if (value === '--help' || value === '-h') options.help = true
-    else throw new Error(`Unknown argument: ${value}`)
+    if (argv[index] === '--date') options.date = validateReportDate(argv[++index])
+    else if (argv[index] === '--force') options.force = true
+    else if (argv[index] === '--local') options.local = true
+    else throw new Error(`Unknown argument: ${argv[index]}`)
   }
   return options
 }
 
-function cleanJsonText (text) {
-  return text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
+function writingTask (date, prices) {
+  const newYork = new Date(prices?.takenAt || Date.now()).toLocaleString('en-GB', { weekday: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'America/New_York' })
+  return `Write a short daily brief from the notes below. Today is ${date}.
+
+${PLAIN_LANGUAGE}
+
+What to trust:
+- market_prices ${prices?.rows.length ? 'holds the real prices, read by a program a moment ago. Use it for every price and percentage it covers. If a note gives another number for the same thing, leave that number out. "last_day" is the change on the latest trading day. The prices were read on ' + newYork + ' New York time; US shares trade there from 9:30 to 16:00 on working days, so before 16:00 write "so far today" and never describe how the day ended' : 'is empty, so say who reported a price and when'}.
+- Everything else must come from the notes. Do not add news, numbers or causes from memory. Plain background that everyone can check, such as which countries are in the EU or NATO, is fine.
+- A reason only fits a price move of the same day. If a note from an earlier day explains an earlier move, name that day, and do not offer it as the reason for today's move.
+- Every note has a "published" date. Do not call something new if it was published more than two days ago; give its date instead.
+- Say "X says" for claims by one side of a conflict.
+- If notes disagree about a number, say so and do not pick one.
+- A claim is single-source only if no other note and no title in other_titles covers the same event.
+- Reddit notes are hints about what people discuss. They never prove anything.
+- If several outlets give different reasons for a price move, say so. Do not claim to know the reason.
+
+- The reader never sees the notes, so do not mention them. Write "today's news items" instead.
+- The President's Daily Brief is a podcast, not a government document. Call it a podcast.
+
+What to choose:
+- Merge reports about the same event. Put the most important first.
+- The reader follows the companies in watched_companies. Mention them when the notes do.
+- Leave a list empty when there is nothing worth saying.`
 }
 
-async function loadAnalyses (date) {
-  const manifestPath = resolve(paths.analysis, 'evidence cards', date, 'manifest.json')
-  if (!(await exists(manifestPath))) {
-    throw new Error(`No structured analysis manifest exists for ${date}. Run "node ./src/analyze_videos.js --date ${date}" first.`)
-  }
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-  const analyses = []
-  for (const path of manifest.analyses) {
-    if (await exists(path)) analyses.push(normalizeRelevanceScore(JSON.parse(await readFile(path, 'utf8'))))
-  }
-  return analyses
-}
-
-function runScript (script, args) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [resolve(root, 'src', script), ...args], {
-      cwd: root,
-      windowsHide: true,
-      stdio: 'inherit'
-    })
-    child.on('error', reject)
-    child.on('close', code => {
-      if (code === 0) resolvePromise()
-      else reject(new Error(`${script} failed with exit code ${code}.`))
-    })
+async function writeBrief ({ date, useful, others, missing, prices }) {
+  await checkEngineLogin()
+  const { companies } = await readJson(resolve(root, 'watchlist.json'), { companies: [] })
+  console.log(`Writing the brief from ${useful.length} useful item(s)...`)
+  return askAi({
+    task: writingTask(date, prices),
+    material: JSON.stringify({
+      market_prices: (prices?.rows || []).map(row => ({
+        market: `${row.name} (${row.about})`,
+        price: row.price,
+        last_day: dayLabel(row, prices.takenAt),
+        past_7_days: row.week,
+        this_year: row.year,
+        compared_with_usual: row.size
+      })),
+      watched_companies: companies.map(company => company.name),
+      notes: useful,
+      other_titles: [...others.map(card => `${card.video.source}: ${card.video.title}`), ...missing],
+      allowed_historical_episodes: await readJson(resolve(root, 'knowledge', 'historical-episodes.json'))
+    }),
+    format: await readJson(resolve(root, 'schemas', 'daily-brief.schema.json'))
   })
 }
 
 async function main () {
   const options = parseArgs(process.argv.slice(2))
-  if (options.help) {
-    console.log('Usage: node ./src/analyze_daily.js [--date YYYY-MM-DD] [--force] [--local]')
-    return
-  }
   const date = options.date || await latestDailyDate()
-  const reportFolder = resolve(paths.analysis, 'daily briefs', date)
-  const pdfFolder = resolve(paths.pdfRaports, 'daily raports', date)
-  const jsonOutput = resolve(reportFolder, 'daily-market-brief.json')
-  const markdownOutput = resolve(reportFolder, 'daily-market-brief.md')
-  const pdfOutput = resolve(pdfFolder, `daily-market-raport-${date}.pdf`)
-  await mkdir(reportFolder, { recursive: true })
-  await mkdir(pdfFolder, { recursive: true })
+  // Without AI there may be no finished list of notes yet, so look for them.
+  const cards = options.local
+    ? (await Promise.all((await itemsForBrief(date)).map(item => readJson(cardPath(item.day || date, item), null)))).filter(Boolean)
+    : await loadCards(date)
+  const useful = cards.filter(isMarketRelevant)
+  const { failed = [] } = await readJson(manifestPath(date), {})
+  const missing = [...await missedOn(date), ...failed]
 
-  const allAnalyses = await loadAnalyses(date)
-  let analyses = allAnalyses.filter(isMarketRelevant)
-  if (!analyses.length) {
-    const reviewed = allAnalyses
-      .map(item => `- ${item.video?.source || 'Unknown source'}: ${item.video?.title || 'Untitled'} (score ${item.relevance?.score ?? 'unknown'}): ${item.relevance?.reason || 'No reason given.'}`)
-      .join('\n')
-    throw new Error(`No market-relevant videos passed the relevance filter for ${date}.\n\nReviewed videos:\n${reviewed}`)
-  }
+  const file = briefPath(date)
+  const saved = await readJson(file, null)
+  if (!useful.length && !saved) throw new Error(`None of the ${cards.length} item(s) read for ${date} is useful for a market brief.`)
+  const ids = useful.map(card => card.video.id).sort()
+  // Write again when there is no brief yet, when it was only a backup, or when
+  // there are notes it has not seen. Briefs from older versions stay as they are.
+  const outdated = !saved || saved.fallback || (saved.made && ids.some(id => !saved.made.cards.includes(id)))
 
-  const primaryAnalyses = analyses.filter(item => !item.video?.source?.startsWith('Reddit'))
-
-  await updatePredictionJournal(date, primaryAnalyses)
-  await updateCompanyLearning(date, primaryAnalyses)
-
-  if (options.force || !(await exists(jsonOutput))) {
-    const episodes = JSON.parse(await readFile(resolve(root, 'knowledge', 'historical-episodes.json'), 'utf8'))
-    const sourceNames = [...new Set(analyses.map(item => item.video.source))]
-    const synthesisInput = {
-      date,
-      sources: sourceNames,
-      evidence_cards: analyses,
-      allowed_historical_episodes: episodes
+  let brief = saved
+  if (useful.length && (options.force || outdated)) {
+    const prices = date === reportDate()
+      ? await scanMarkets((await readJson(resolve(root, 'watchlist.json'), { companies: [] })).companies)
+      : saved?.prices
+    try {
+      if (options.local) throw new Error('you asked for a version without AI')
+      const { answer, model } = await writeBrief({ date, useful, others: cards.filter(card => !useful.includes(card)), missing, prices })
+      brief = answer
+      console.log(`Written by ${model}.`)
+    } catch (error) {
+      console.warn(`No AI summary: ${error.message}`)
+      if (saved && !saved.fallback) console.warn('Keeping the brief that was already there.')
+      else brief = buildBackupBrief(useful)
     }
-    const prompt = `Create a KISS daily market note from structured video evidence cards.
-
-Return only JSON matching the supplied schema.
-
-Priorities:
-- The reader is using this to avoid finance-bro talk, Bloomberg filler, and consultant language.
-- Translate the news into plain human meaning.
-- Write like a sharp friend explaining markets over coffee.
-- Use the KISS principle: keep it simple, blunt, and useful.
-- No business-school phrasing. No "market color", "constructive setup", "risk appetite", "thesis framework", "tailwinds/headwinds", or vague consultant words.
-- If a phrase sounds like CNBC, rewrite it.
-- Prefer direct labels: "What happened", "Why it matters", "Probably noise", "What to watch", "Do nothing unless".
-- Merge repeated stories across sources.
-- Put the 3 most useful points first.
-- Use short sentences. One sentence per field when possible.
-- Explain jargon only when unavoidable.
-- Keep it short and punchy. One short sentence per field. Cut adjectives, hedging, and commentary. Facts over framing.
-- Prefer 3 main stories, 5 market moves, 5 winners/losers, 2 game-theory setups, and 4 predictions.
-- Fill robotics_cyber from the evidence cards: concrete facts only about (a) robotics/automation, (b) cyberwarfare and state-backed cyber operations, (c) cyber incidents like breaches, hacks, ransomware, and major outages.
-- robotics_cyber is facts only: what happened, who, and the number if given. No speculation, no market spin, no "why it matters".
-- If a robotics_cyber category has nothing in today's sources, return an empty array for it. Never invent robotics or cyber news to fill a slot.
-- For game theory, name only the important players and answer: "What do they want?" and "What will they probably do?"
-- Separate facts from inferred causes and speculation.
-- "Ignore this" and "do nothing" are valid conclusions.
-- Game theory means objectives, constraints, leverage, credible threats, and likely next moves.
-- Select at most two historical analogues and only from allowed_historical_episodes.
-- Do not claim history is repeating. Explain similarities, differences, clues, and why each analogy may fail.
-- Do not invent historical returns or current market numbers.
-- Include one simple strategy example. It is educational, not a recommendation: what would prove it right, what would prove it wrong, and why not to trade it.
-- Highlight source agreement, disagreement, and claims supported by only one source.
-- Reddit evidence cards are headline-only cross-check signals. They cannot establish facts, causes, forecasts, market moves, winners/losers, or thesis changes.
-- Use Reddit only to note that an independently covered topic also appeared in selected Reddit communities.
-- Do not treat multiple Reddit posts, cross-posts, or Reddit links to an existing publisher as independent confirmation.
-- Do not add a sentiment section. Omit Reddit entirely when it adds no useful cross-source comparison.
-- Select one daily lesson that directly explains today's news.
-- Keep the content compact enough for a fast skim PDF.
-- Every field must be a complete thought. Never end a field with dangling words like "was the", "more likely", "evidence is", "faster-than-expected", or any half sentence.`
-
-    let brief
-    if (options.local) {
-      console.log(`Building local evidence-based brief from ${analyses.length} relevant evidence card(s)...`)
-      brief = buildLocalDailyBrief(date, primaryAnalyses)
-    } else {
-      try {
-        await checkEngineLogin()
-        console.log(`Synthesizing ${analyses.length} relevant evidence card(s)...`)
-        await runStructured({
-          prompt,
-          input: JSON.stringify(synthesisInput),
-          schema: resolve(root, 'schemas', 'daily-brief.schema.json'),
-          output: jsonOutput
-        })
-        brief = JSON.parse(cleanJsonText(await readFile(jsonOutput, 'utf8')))
-      } catch (error) {
-        console.warn(`Full ${await engineName()} synthesis unavailable: ${error.message}`)
-        console.warn('Building a local evidence-based brief instead, so the PDF is still created.')
-        brief = buildLocalDailyBrief(date, primaryAnalyses)
-      }
+    if (brief !== saved) {
+      Object.assign(brief, { date, prices, made: { at: new Date().toISOString(), cards: ids, read: cards.map(card => card.video.id) } })
+      await writeJson(file, brief)
     }
-    brief.date = date
-    await writeFile(jsonOutput, JSON.stringify(brief, null, 2), 'utf8')
   } else {
-    console.log(`Using existing daily synthesis: ${jsonOutput}`)
+    console.log('Nothing new since the last brief, so only the page and the PDF are made again.')
   }
 
-  await runScript('render_daily.js', [jsonOutput, markdownOutput])
-  await runScript('make_report.js', [markdownOutput, pdfOutput])
-  console.log(`\nDaily brief: ${markdownOutput}`)
-  console.log(`Daily PDF: ${pdfOutput}`)
-  console.log(`Prediction journal: ${resolve(paths.learning, 'predictions.json')}`)
-  console.log(`Research candidates: ${resolve(paths.learning, 'research-candidates.json')}`)
+  const page = resolve(dirname(file), 'daily-market-brief.md')
+  const pdf = resolve(paths.pdfRaports, 'daily raports', date, `daily-market-raport-${date}.pdf`)
+  await writeFile(page, renderDaily({ ...brief, missing }), 'utf8')
+  await makePdf(page, pdf)
+
+  // Updated last and separately: a problem in a memory file must not cost a brief.
+  for (const [what, update] of [['Predictions', () => rememberPredictions(brief)], ['Company notes', updateCompanyNotes]]) {
+    await update().catch(error => console.warn(`${what} were not updated: ${error.message}`))
+  }
+  console.log(`\nBrief: ${page}\nPDF:   ${pdf}`)
 }
 
 main().catch(error => {

@@ -24,7 +24,7 @@ def main():
     command = sys.argv[1].lower() if len(sys.argv) == 2 else "status"
 
     if len(sys.argv) > 2 or command not in {"status", "enable", "disable", "toggle"}:
-        raise SystemExit("Usage: python redditswitch.py [status|enable|disable|toggle]")
+        raise SystemExit("Usage: python3 redditswitch.py [status|enable|disable|toggle]")
 
     if command != "status":
         if command == "enable":

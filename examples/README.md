@@ -9,5 +9,8 @@ produces without running the full pipeline yourself.
 | `example-daily-raport-2026-06-30.pdf` | The rendered daily PDF report |
 | `example-weekly-raport-2026-07-01.pdf` | The rendered weekly learning review PDF |
 
+These two reports were written before the price table was added, so page one has
+no prices.
+
 All content is educational. Historical parallels are treated as hypotheses,
 not forecasts, and the tool does not invent historical returns.

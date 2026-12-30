@@ -1,98 +1,116 @@
+import './env.js'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
 import process from 'node:process'
+import { sleep, slugify } from './util.js'
 
 const require = createRequire(import.meta.url)
-const youtubeDl = require('youtube-dl-exec')
-const binary = youtubeDl.constants.YOUTUBE_DL_PATH
+const binary = require('youtube-dl-exec').constants.YOUTUBE_DL_PATH
 
-// Optional authenticated access. YouTube grants far higher caption/subtitle
-// rate limits to signed-in requests, so setting one of these env vars is the
-// most effective way to avoid HTTP 429 throttling. Nothing is stored in the
-// repo; cookies are read from the local browser or a local file at runtime.
+// yt-dlp stops supporting old Python versions. The podcast tool brings a recent
+// one, so use that when it is there instead of the computer's own.
+const python = resolve(import.meta.dirname, '..', '..', '.venv-transcribe', 'bin', 'python')
+const [program, firstArgs] = existsSync(python) ? [python, [binary]] : [binary, []]
+
+// Optional: sign yt-dlp in to YouTube. Normally not needed. Nothing is stored
+// in the repo; cookies are read from the browser or file when the bot runs.
 //   YTDLP_COOKIES_FROM_BROWSER=chrome   (or "firefox", "chrome:Default", ...)
 //   YTDLP_COOKIES_FILE=/path/to/cookies.txt
-export function ytdlpAuthFlags () {
-  const flags = []
+function authFlags () {
   const browser = process.env.YTDLP_COOKIES_FROM_BROWSER?.trim()
   const file = process.env.YTDLP_COOKIES_FILE?.trim()
-  if (browser) flags.push('--cookies-from-browser', browser)
-  else if (file) flags.push('--cookies', file)
-  return flags
+  if (browser) return ['--cookies-from-browser', browser]
+  return file ? ['--cookies', file] : []
 }
 
-function run (args, { quiet = false } = {}) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(binary, args, {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
+// yt-dlp prints a Python-version warning first, which would hide the real
+// reason. Prefer a "too many requests", then an ERROR line, then the last line.
+function meaningfulError (stderr) {
+  const lines = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (lines.some(line => /\b429\b|Too Many Requests/i.test(line))) return 'YouTube said "too many requests" (HTTP 429).'
+  const errorLine = lines.find(line => /^ERROR:/i.test(line))
+  if (errorLine) return errorLine.replace(/^ERROR:\s*/i, '')
+  return lines.filter(line => !/deprecat|^WARNING/i.test(line)).at(-1) || lines.join(' ')
+}
+
+// When YouTube says "too many requests", wait twice and then move on. A skipped
+// video is not marked as done, so the next run simply tries it again.
+export async function withRetry (task, waits = [15, 45]) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await task()
+    } catch (error) {
+      if (!/\b429\b|Too Many Requests/i.test(error.message) || attempt >= waits.length) throw error
+      console.log(`YouTube asked us to slow down. Waiting ${waits[attempt]} seconds...`)
+      await sleep(waits[attempt])
+    }
+  }
+}
+
+export function ytdlp (args) {
+  return withRetry(() => new Promise((resolvePromise, reject) => {
+    const child = spawn(program, [
+      ...firstArgs,
+      ...authFlags(),
+      '--no-warnings',
+      '--js-runtimes', 'node',
+      '--sleep-requests', '0.75',
+      '--extractor-retries', '5',
+      '--retry-sleep', 'extractor:exp=2:30',
+      ...args
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', chunk => { stdout += chunk })
     child.stderr.on('data', chunk => { stderr += chunk })
     child.on('error', reject)
     child.on('close', code => {
-      if (code === 0) return resolvePromise({ stdout, stderr })
-      const useful = stderr.trim() || stdout.trim() || `yt-dlp exited with code ${code}`
-      reject(new Error(useful))
+      if (code === 0) resolvePromise(stdout)
+      else reject(new Error(meaningfulError(stderr) || `yt-dlp exited with code ${code}`))
     })
-    if (!quiet) {
-      child.stderr.on('data', chunk => {
-        const text = chunk.toString()
-        if (!text.includes('ffmpeg')) process.stderr.write(text)
-      })
-    }
-  })
-}
-
-function sleep (milliseconds) {
-  return new Promise(resolvePromise => setTimeout(resolvePromise, milliseconds))
-}
-
-// YouTube's subtitle throttle can persist for minutes once tripped, so the
-// backoff climbs to 5 minutes before giving up. Waiting through it recovers
-// the video; the old 60s ceiling just skipped it.
-async function runWithBackoff (args, options = {}) {
-  const waits = [15000, 30000, 60000, 120000, 300000]
-  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
-    try {
-      return await run(args, options)
-    } catch (error) {
-      const rateLimited = /(?:HTTP Error )?429|Too Many Requests/i.test(error.message)
-      if (!rateLimited || attempt === waits.length) throw error
-      const seconds = waits[attempt] / 1000
-      console.log(`YouTube rate limit detected. Waiting ${seconds} seconds before retry ${attempt + 2}/${waits.length + 1}...`)
-      await sleep(waits[attempt])
-    }
-  }
+  }))
 }
 
 function languageScore (code, wanted) {
-  if (code === wanted) return 3
-  if (code.toLowerCase().startsWith(`${wanted.toLowerCase()}-`)) return 2
-  if (wanted.toLowerCase().startsWith(`${code.toLowerCase()}-`)) return 1
+  const [have, want] = [code.toLowerCase(), wanted.toLowerCase()]
+  if (have === want) return 3
+  if (have.startsWith(`${want}-`)) return 2
+  if (want.startsWith(`${have}-`)) return 1
   return 0
 }
 
-function chooseTrack (metadata, wanted) {
-  const groups = [
-    { source: 'creator-provided', tracks: metadata.subtitles || {}, automatic: false },
-    { source: 'youtube-auto-generated', tracks: metadata.automatic_captions || {}, automatic: true }
-  ]
-
-  for (const group of groups) {
-    const matching = Object.keys(group.tracks)
-      .map(code => ({ code, score: languageScore(code, wanted) }))
-      .filter(item => item.score > 0)
-      .sort((a, b) => b.score - a.score)
-    if (matching.length) return { ...group, language: matching[0].code }
+// Picks the caption file to download: the creator's own captions first, then
+// YouTube's record of what was really said. YouTube also lists machine
+// translations under the same language code (for one Reuters clip "en" was
+// Arabic turned back into English) and blocks those downloads after a few
+// tries. Their address contains "tlang=", so they come last.
+export function chooseTrack (metadata, wanted) {
+  const found = []
+  for (const [group, automatic] of [[metadata.subtitles, false], [metadata.automatic_captions, true]]) {
+    for (const [language, formats] of Object.entries(group || {})) {
+      const score = languageScore(language, wanted)
+      if (!score) continue
+      for (const format of formats || []) {
+        if (format.ext !== 'json3' || !format.url) continue
+        const translated = /[?&]tlang=/.test(format.url)
+        const source = translated ? 'youtube-machine-translated' : automatic ? 'youtube-auto-generated' : 'creator-provided'
+        found.push({ language, url: format.url, source, automatic, translated, score })
+      }
+    }
   }
+  return found.sort((a, b) =>
+    a.translated - b.translated || a.automatic - b.automatic || b.score - a.score)[0] || null
+}
 
-  return null
+async function downloadCaptions (url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(30000) })
+  if (!response.ok) throw new Error(`YouTube answered HTTP ${response.status} for the caption file.`)
+  const text = await response.text()
+  if (!text.trim()) throw new Error('YouTube sent an empty caption file.')
+  return JSON.parse(text)
 }
 
 function cleanText (text) {
@@ -159,49 +177,12 @@ function timestamp (seconds) {
     : `${minutes}:${String(secs).padStart(2, '0')}`
 }
 
-function slugify (value) {
-  return value
-    .normalize('NFKD')
-    .replace(/[^\w\s-]/g, '')
-    .trim()
-    .replace(/[-\s]+/g, '-')
-    .toLowerCase()
-    .slice(0, 90) || 'video'
-}
-
 function dateFromCompact (value) {
   if (!/^\d{8}$/.test(value || '')) return value || 'unknown'
   return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}`
 }
 
-function buildMarkdown ({ metadata, track, chunks, url }) {
-  const duration = metadata.duration_string || timestamp(metadata.duration || 0)
-  const uploadDate = dateFromCompact(metadata.upload_date)
-  const warning = track.automatic
-    ? '> **Caption warning:** No suitable creator-provided captions were available. This file uses YouTube auto-generated captions, which may contain transcription errors.'
-    : '> **Caption quality:** Creator-provided captions were used.'
-
-  const transcript = chunks.map(chunk => {
-    const seconds = Math.floor(chunk.start)
-    const link = `${metadata.webpage_url || url}${(metadata.webpage_url || url).includes('?') ? '&' : '?'}t=${seconds}s`
-    return `**[${timestamp(chunk.start)}](${link})** ${chunk.parts.join(' ')}`
-  }).join('\n\n')
-
-  return `# ${metadata.title}
-
-## Video information
-
-- **Channel:** ${metadata.channel || metadata.uploader || 'Unknown'}
-- **Published:** ${uploadDate}
-- **Duration:** ${duration}
-- **Language:** ${track.language}
-- **Caption source:** ${track.source}
-- **Video:** ${metadata.webpage_url || url}
-- **Video ID:** ${metadata.id}
-
-${warning}
-
-## Instructions for ChatGPT
+const STUDY_INSTRUCTIONS = `## Instructions for ChatGPT
 
 Treat this transcript as the primary source for our discussion. Begin by producing:
 
@@ -223,83 +204,59 @@ When answering later questions:
 - Do not present the video's claims as personalized financial advice.
 - If the transcript does not support an answer, say so clearly.
 
-## Timestamped transcript
+`
+
+const CAPTION_NOTES = {
+  'creator-provided': '> **Caption quality:** Creator-provided captions were used.',
+  'youtube-auto-generated': '> **Caption warning:** This file uses YouTube auto-generated captions, which may contain transcription errors.',
+  'youtube-machine-translated': '> **Caption warning:** Only a machine translation was available. Treat names, numbers and quotes with care.'
+}
+
+function buildMarkdown ({ metadata, track, chunks, url, forChat }) {
+  const page = metadata.webpage_url || url
+  const transcript = chunks.map(chunk => {
+    const link = `${page}${page.includes('?') ? '&' : '?'}t=${Math.floor(chunk.start)}s`
+    return `**[${timestamp(chunk.start)}](${link})** ${chunk.parts.join(' ')}`
+  }).join('\n\n')
+
+  return `# ${metadata.title}
+
+## Video information
+
+- **Channel:** ${metadata.channel || metadata.uploader || 'Unknown'}
+- **Published:** ${dateFromCompact(metadata.upload_date)}
+- **Duration:** ${metadata.duration_string || timestamp(metadata.duration || 0)}
+- **Language:** ${track.language}
+- **Caption source:** ${track.source}
+- **Video:** ${page}
+- **Video ID:** ${metadata.id}
+
+${CAPTION_NOTES[track.source]}
+
+${forChat ? STUDY_INSTRUCTIONS : ''}## Timestamped transcript
 
 ${transcript}
 `
 }
 
-// Downloads captions for one YouTube video and writes a study-ready Markdown
-// transcript. Shared by cli.js (single-video CLI) and sync_channel.js (batch
-// sync) so both go through the same caption-selection and chunking logic,
-// and so batch syncs don't pay a fresh Node + yt-dlp process per video.
-export async function downloadTranscript ({ url, lang, outFolder, dateFolder = false }) {
-  console.log('Inspecting video and available captions...')
-  const metadataResult = await runWithBackoff([
-    ...ytdlpAuthFlags(),
-    '--dump-single-json',
-    '--skip-download',
-    '--no-playlist',
-    '--no-warnings',
-    '--js-runtimes', 'node',
-    '--sleep-requests', '0.75',
-    '--extractor-retries', '5',
-    '--retry-sleep', 'extractor:exp=2:30',
-    url
-  ], { quiet: true })
-  const metadata = JSON.parse(metadataResult.stdout)
+// Downloads the captions of one YouTube video and saves them as a readable
+// transcript. Used by cli.js (one video, with study instructions for a chat)
+// and by sync_channel.js (the daily gathering).
+export async function downloadTranscript ({ url, lang, outFolder, dateFolder = false, forChat = false }) {
+  const metadata = JSON.parse(await ytdlp(['--dump-single-json', '--skip-download', '--no-playlist', url]))
   const track = chooseTrack(metadata, lang)
+  if (!track) throw new Error(`This video has no captions in "${lang}".`)
+  console.log(`Using ${track.source} captions: ${track.language}`)
 
-  if (!track) {
-    throw new Error(`This video has no creator-provided or YouTube auto-generated captions matching "${lang}".`)
-  }
+  const segments = parseJson3(await withRetry(() => downloadCaptions(track.url)))
+  if (!segments.length) throw new Error('The selected caption track was empty.')
 
-  const fallbackNote = track.automatic ? ' (automatic fallback)' : ''
-  console.log(`Using ${track.source} captions: ${track.language}${fallbackNote}`)
-
-  const temporary = await mkdtemp(join(tmpdir(), 'finance-video-'))
-  try {
-    const writeFlag = track.automatic ? '--write-auto-subs' : '--write-subs'
-    await runWithBackoff([
-      ...ytdlpAuthFlags(),
-      '--skip-download',
-      '--no-playlist',
-      '--no-warnings',
-      '--js-runtimes', 'node',
-      '--sleep-requests', '0.75',
-      '--sleep-subtitles', '5',
-      '--retries', '10',
-      '--extractor-retries', '5',
-      '--retry-sleep', 'http:exp=2:30',
-      '--retry-sleep', 'extractor:exp=2:30',
-      writeFlag,
-      '--sub-langs', track.language,
-      '--sub-format', 'json3',
-      '--output', join(temporary, '%(id)s.%(ext)s'),
-      url
-    ], { quiet: true })
-
-    const files = await readdir(temporary)
-    const transcriptFile = files.find(name => name.endsWith('.json3'))
-    if (!transcriptFile) throw new Error('YouTube listed captions, but the selected caption file could not be downloaded.')
-
-    const raw = JSON.parse(await readFile(join(temporary, transcriptFile), 'utf8'))
-    const segments = parseJson3(raw)
-    if (!segments.length) throw new Error('The selected caption track was empty.')
-
-    const chunks = compactSegments(segments)
-    const channelFolder = slugify(metadata.channel || metadata.uploader || 'unknown-channel')
-    const published = dateFromCompact(metadata.upload_date)
-    const outputFolder = dateFolder
-      ? resolve(outFolder, channelFolder, published)
-      : resolve(outFolder, channelFolder)
-    const filename = `${slugify(metadata.title)}-${metadata.id}.md`
-    const destination = join(outputFolder, filename)
-    await mkdir(outputFolder, { recursive: true })
-    await writeFile(destination, buildMarkdown({ metadata, track, chunks, url }), 'utf8')
-
-    return { destination, metadata, track }
-  } finally {
-    await rm(temporary, { recursive: true, force: true })
-  }
+  const channelFolder = slugify(metadata.channel || metadata.uploader || 'unknown-channel')
+  const outputFolder = dateFolder
+    ? resolve(outFolder, channelFolder, dateFromCompact(metadata.upload_date))
+    : resolve(outFolder, channelFolder)
+  const destination = join(outputFolder, `${slugify(metadata.title, 'video')}-${metadata.id}.md`)
+  await mkdir(outputFolder, { recursive: true })
+  await writeFile(destination, buildMarkdown({ metadata, track, chunks: compactSegments(segments), url, forChat }), 'utf8')
+  return { destination, metadata, track }
 }

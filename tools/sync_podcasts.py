@@ -7,9 +7,10 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -69,19 +70,17 @@ def fetch_bytes(url, timeout=120):
 def fetch_to_file(url, destination, timeout=120, max_bytes=MAX_AUDIO_BYTES):
     require_http_url(url, what="audio URL")
     request = urllib.request.Request(url, headers={"User-Agent": "finance-video-podcast-sync/0.1"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        total = 0
-        with open(destination, "wb") as handle:
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    handle.close()
-                    destination.unlink(missing_ok=True)
-                    raise ValueError(f"Podcast audio exceeded {max_bytes} bytes; aborting download.")
-                handle.write(chunk)
+    total = 0
+    with urllib.request.urlopen(request, timeout=timeout) as response, open(destination, "wb") as handle:
+        expected = int(response.headers.get("Content-Length") or 0)
+        while chunk := response.read(1024 * 1024):
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"The audio is larger than {max_bytes} bytes.")
+            handle.write(chunk)
+    # A dropped connection looks like the normal end of a file, so check the size.
+    if total < expected:
+        raise ValueError(f"The download stopped early ({total} of {expected} bytes).")
 
 
 def child_text(node, local_name):
@@ -126,8 +125,9 @@ def pub_date_to_date(value):
         return match.group(1) if match else ""
 
 
-def episode_id(source_slug, title, published, audio_url):
-    digest = hashlib.sha1(f"{source_slug}|{title}|{published}|{audio_url}".encode("utf-8")).hexdigest()[:16]
+def episode_id(source_slug, title, published):
+    # Without the audio link: some shows change it when they upload again.
+    digest = hashlib.sha1(f"{source_slug}|{title}|{published}".encode("utf-8")).hexdigest()[:16]
     return f"podcast-{digest}"
 
 
@@ -139,16 +139,15 @@ def parse_feed(source):
     episodes = []
     for item in channel.findall("item"):
         title = child_text(item, "title")
-        published = child_text(item, "pubDate")
+        published = pub_date_to_date(child_text(item, "pubDate"))
         audio = enclosure_url(item)
         if not title or not published or not audio:
             continue
         episodes.append(
             {
-                "id": episode_id(source["slug"], title, published, audio),
+                "id": episode_id(source["slug"], title, published),
                 "title": title,
-                "published": published,
-                "publishedDate": pub_date_to_date(published),
+                "publishedDate": published,
                 "duration": duration_seconds(child_text(item, "duration")),
                 "audio": audio,
                 "page": child_text(item, "link") or audio,
@@ -201,28 +200,6 @@ def build_markdown(source, episode, chunks, model_name):
 
 > **Caption warning:** This podcast transcript was generated locally from audio with faster-whisper. Names, numbers, and noisy clips may contain transcription errors.
 
-## Instructions for ChatGPT
-
-Treat this transcript as the primary source for our discussion. Begin by producing:
-
-1. A concise overview of the episode's narrative.
-2. The central financial, economic, geopolitical, or technology thesis.
-3. The argument's progression from premise to conclusion.
-4. Important claims, evidence, assumptions, and predictions.
-5. The speaker's tone and framing: bullish, bearish, neutral, promotional, alarmist, or mixed.
-6. Financial concepts I should learn to understand the episode.
-7. Plausible counterarguments and information that would verify or falsify the claims.
-
-When answering later questions:
-
-- Cite transcript timestamps using the links below.
-- Separate what the speaker says from your own interpretation.
-- Label facts, opinions, forecasts, and speculation.
-- Explain finance terminology in plain language without oversimplifying it.
-- Point out uncertainty, missing evidence, incentives, and possible bias.
-- Do not present the episode's claims as personalized financial advice.
-- If the transcript does not support an answer, say so clearly.
-
 ## Timestamped transcript
 
 {transcript}
@@ -230,145 +207,96 @@ When answering later questions:
 
 
 def load_json(path, fallback):
-    if not path.exists():
-        return fallback
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else fallback
 
 
-def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+def update_memory(state_path, source, episodes=None, **about_the_feed):
+    """Saves what happened with a feed or an episode. Reads the file again first, and
+    swaps the new version in at the end, so a cut-off run cannot damage it."""
+    state = load_json(state_path, {"channels": {}})
+    channel = state["channels"].setdefault(source["url"], {"processed": {}})
+    channel["processed"].update(episodes or {})
+    channel.update(about_the_feed)
+    temporary = state_path.with_suffix(".podcasts.tmp")
+    temporary.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, state_path)
 
 
-def transcribe_episode(model, source, episode, raw_root, model_name):
-    output_folder = raw_root / source["slug"] / episode["publishedDate"]
-    output_folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{slugify(episode['title'], episode['id'])}-{episode['id']}"
-    audio_path = output_folder / f"{stem}.mp3"
-    transcript_path = output_folder / f"{stem}.md"
+def transcribe_episode(model, source, episode, raw_root, model_name, force):
+    folder = raw_root / source["slug"] / episode["publishedDate"]
+    transcript_path = folder / f"{slugify(episode['title'], episode['id'])}-{episode['id']}.md"
+    if transcript_path.exists() and not force:
+        return transcript_path
 
-    if not audio_path.exists():
-        fetch_to_file(episode["audio"], audio_path)
-
-    segments, _info = model.transcribe(str(audio_path), beam_size=1)
+    # The audio is only needed for a few minutes, so it is not kept.
+    with tempfile.TemporaryDirectory() as temporary:
+        audio = Path(temporary) / "episode.mp3"
+        fetch_to_file(episode["audio"], audio)
+        segments = list(model().transcribe(str(audio), beam_size=1)[0])
     chunks = compact_segments(segments)
     if not chunks:
-        raise RuntimeError("Local transcription produced no text.")
+        raise RuntimeError("No speech was found in the audio.")
+    if chunks[-1]["end"] < (episode["duration"] or 0) * 0.8:
+        raise RuntimeError(f"Only {timestamp(chunks[-1]['end'])} of {timestamp(episode['duration'])} could be heard.")
+    folder.mkdir(parents=True, exist_ok=True)
     transcript_path.write_text(build_markdown(source, episode, chunks, model_name), encoding="utf-8")
     return transcript_path
 
 
-def build_source_packet(date, source, created, daily_root):
-    if not created:
-        return None
-    folder = daily_root / date
-    folder.mkdir(parents=True, exist_ok=True)
-    destination = folder / f"{source['slug']}-source.md"
-    sections = [
-        f"# Daily source packet - {date}",
-        "",
-        "Create one concise daily market brief from these podcast episodes. Remove repeated stories. Explain market moves in plain English. Separate reported facts from forecasts.",
-        "",
-        f"Podcast episodes included: {len(created)}",
-    ]
-    for item in created:
-        sections.extend(["", "---", "", Path(item["transcript"]).read_text(encoding="utf-8")])
-    destination.write_text("\n".join(sections), encoding="utf-8")
-    return destination
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Sync and locally transcribe podcast episodes for one date.")
+    parser = argparse.ArgumentParser(description="Download and write out the podcast episodes of one day.")
     parser.add_argument("--date", required=True)
     parser.add_argument("--root", required=True)
-    parser.add_argument("--sources", required=True)
     parser.add_argument("--model", default="base.en")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
 
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", args.date):
-        raise ValueError("--date must use YYYY-MM-DD.")
-
     root = Path(args.root)
-    sources = [item for item in json.loads(Path(args.sources).read_text(encoding="utf-8")) if item.get("type") == "podcast"]
     state_path = root / ".finance-video" / "state.json"
-    state = load_json(state_path, {"channels": {}})
-    raw_root = root / "01 raw gathered text"
-    daily_root = root / "02 daily source bundles"
-    run_folder = daily_root / args.date
-    run_folder.mkdir(parents=True, exist_ok=True)
+    state_path.parent.mkdir(exist_ok=True)
+    # Also look at the day before, in case that run was cut off or was too early.
+    day_before = (date.fromisoformat(args.date) - timedelta(days=1)).isoformat()
+    loaded = []
 
-    model = None
-    all_created = []
-    all_skipped = []
+    def model():
+        if not loaded:
+            loaded.append(WhisperModel(args.model, device="cpu", compute_type="int8"))
+        return loaded[0]
 
-    for source in sources:
-        print(f"\n=== {source['name']} ===", flush=True)
-        channel_state = state.setdefault("channels", {}).setdefault(source["url"], {"processed": {}})
-        created = []
+    for source in load_json(root / "sources.json", []):
+        if source.get("type") != "podcast":
+            continue
         try:
-            episodes = [item for item in parse_feed(source) if item["publishedDate"] == args.date]
+            episodes = [item for item in parse_feed(source) if item["publishedDate"] in (day_before, args.date)]
         except Exception as error:
-            all_skipped.append({"source": source["name"], "reason": str(error)})
-            print(f"Skipped source: {error}", flush=True)
+            print(f"{source['name']}: could not be checked ({error})", flush=True)
+            update_memory(state_path, source, missedAt=datetime.now(timezone.utc).isoformat())
             continue
-
-        if not episodes:
-            print(f"No episode published on {args.date}.", flush=True)
-            continue
-
-        for episode in episodes:
-            if not args.force and episode["id"] in channel_state["processed"]:
-                print(f"Already synced: {episode['title']}", flush=True)
-                continue
+        update_memory(state_path, source, missedAt=None)
+        known = load_json(state_path, {"channels": {}})["channels"][source["url"]]["processed"].values()
+        done = {(item.get("title"), item.get("published")) for item in known if not item.get("missedAt")}
+        fresh = [item for item in episodes if args.force or (item["title"], item["publishedDate"]) not in done]
+        print(f"{source['name']}: {len(fresh)} new episode(s)", flush=True)
+        for episode in fresh:
+            print(f"  Listening to: {episode['title']}", flush=True)
             try:
-                if model is None:
-                    model = WhisperModel(args.model, device="cpu", compute_type="int8")
-                print(f"Transcribing: {episode['title']}", flush=True)
-                transcript_path = transcribe_episode(model, source, episode, raw_root, args.model)
-                record = {
-                    "id": episode["id"],
-                    "title": episode["title"],
-                    "source": source["name"],
-                    "sourceSlug": source["slug"],
-                    "transcript": str(transcript_path),
-                    "url": episode["page"],
-                    "audio": episode["audio"],
-                    "duration": episode["duration"],
-                }
-                created.append(record)
-                all_created.append(record)
-                channel_state["processed"][episode["id"]] = {
+                path = transcribe_episode(model, source, episode, root / "01 raw gathered text", args.model, args.force)
+                update_memory(state_path, source, {episode["id"]: {
                     "title": episode["title"],
                     "url": episode["page"],
                     "audio": episode["audio"],
-                    "transcript": str(transcript_path),
+                    "transcript": path.relative_to(root).as_posix(),
                     "syncedAt": datetime.now(timezone.utc).isoformat(),
                     "published": episode["publishedDate"],
                     "duration": episode["duration"],
-                }
-                print(f"Created: {transcript_path}", flush=True)
+                }})
             except Exception as error:
-                skipped = {"source": source["name"], "title": episode["title"], "reason": str(error)}
-                all_skipped.append(skipped)
-                print(f"Skipped episode: {error}", flush=True)
-
-        packet = build_source_packet(args.date, source, created, daily_root)
-        if packet:
-            print(f"Daily source packet: {packet}", flush=True)
-
-    write_json(state_path, state)
-    summary_path = run_folder / "podcasts-sync-summary.json"
-    write_json(
-        summary_path,
-        {
-            "date": args.date,
-            "generatedAt": datetime.now(timezone.utc).isoformat(),
-            "created": all_created,
-            "skipped": all_skipped,
-        },
-    )
-    print(f"\nPodcast sync summary: {summary_path}", flush=True)
+                print(f"  Skipped for now, will try again next run: {error}", flush=True)
+                update_memory(state_path, source, {episode["id"]: {
+                    "title": episode["title"],
+                    "url": episode["page"],
+                    "missedAt": datetime.now(timezone.utc).isoformat(),
+                }})
 
 
 if __name__ == "__main__":

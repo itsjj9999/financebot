@@ -1,127 +1,96 @@
+// The bot's memory: its own predictions, and notes about companies.
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { exists, root, paths } from './project.js'
+import { allCards, paths, root } from './project.js'
+import { isMarketRelevant } from './relevance.js'
+import { readJson, slugify, writeJson } from './util.js'
 
-function slugify (value) {
-  return value
-    .normalize('NFKD')
-    .replace(/[^\w\s-]/g, '')
-    .trim()
-    .replace(/[-\s]+/g, '-')
-    .toLowerCase()
-    .slice(0, 90) || 'item'
+const journalPath = resolve(paths.learning, 'predictions.json')
+const candidatesPath = resolve(paths.learning, 'research-candidates.json')
+export const thesisPath = company => resolve(paths.learning, 'company-theses', `${slugify(company.ticker || company.name)}.json`)
+
+// ---- Predictions ----
+
+export const loadPredictions = async () => (await readJson(journalPath, { predictions: [] })).predictions
+export const savePredictions = predictions => writeJson(journalPath, { predictions })
+
+// Keeps the predictions printed in the brief, so the weekly review can check
+// them when they are due. Writing a day's brief again replaces its open ones.
+export async function rememberPredictions (brief) {
+  const others = (await loadPredictions()).filter(item =>
+    !(item.source === 'Daily brief' && item.created === brief.date && item.status === 'open'))
+  const mine = (brief.predictions_to_watch || []).filter(item => item.due).map(item => ({
+    id: createHash('sha256').update(`${brief.date}|${item.claim}`).digest('hex').slice(0, 16),
+    created: brief.date,
+    due: item.due,
+    source: 'Daily brief',
+    claim: item.claim,
+    confirmingSignals: [item.confirming_signal],
+    falsifyingSignals: [item.falsifying_signal],
+    status: 'open',
+    reviews: []
+  }))
+  await savePredictions([...others, ...mine.filter(item => !others.some(old => old.id === item.id))])
 }
 
-async function readJson (path, fallback) {
-  if (!(await exists(path))) return fallback
-  return JSON.parse(await readFile(path, 'utf8'))
+// ---- Companies ----
+
+const NO_TICKER = /^(unknown|n\/?a\b.*|none|private.*|not .*|\W*)$/i
+const COMPANY_ENDINGS = /\b(oyj|abp|corporation|corp|incorporated|inc|plc|limited|ltd|ag|sa|nv|se|company|co)\b/g
+
+const ticker = company => NO_TICKER.test((company.ticker || '').trim()) ? '' : company.ticker.trim().toUpperCase()
+const plainName = company => String(company.name).toLowerCase().replace(/[.,]/g, '').replace(COMPANY_ENDINGS, '').replace(/\s+/g, ' ').trim()
+
+// "Nvidia", "NVIDIA Corp." and "NASDAQ: NVDA" are all the watched NVIDIA (NVDA).
+export function isSameCompany (watched, mentioned) {
+  const parts = ticker(mentioned).split(/[^A-Z0-9]+/).filter(Boolean)
+  return (ticker(watched) && parts.includes(ticker(watched))) || plainName(watched) === plainName(mentioned)
 }
 
-export async function updatePredictionJournal (date, analyses) {
-  const folder = paths.learning
-  const path = resolve(folder, 'predictions.json')
-  await mkdir(folder, { recursive: true })
-  const journal = await readJson(path, { predictions: [] })
-  const known = new Set(journal.predictions.map(item => item.id))
+// Rebuilt from all notes every time, so running the bot twice counts nothing twice.
+export async function updateCompanyNotes () {
+  const { companies: watchlist } = await readJson(resolve(root, 'watchlist.json'), { companies: [] })
+  const mentions = (await allCards()).filter(isMarketRelevant).flatMap(card =>
+    (card.companies || []).map(company => ({ card, company })))
 
-  for (const analysis of analyses) {
-    for (const forecast of analysis.forecasts || []) {
-      const fingerprint = `${analysis.video.id}|${forecast.claim}|${forecast.horizon}`
-      const id = createHash('sha256').update(fingerprint).digest('hex').slice(0, 16)
-      if (known.has(id)) continue
-      known.add(id)
-      journal.predictions.push({
-        id,
-        created: date,
-        videoId: analysis.video.id,
-        source: analysis.video.source,
-        videoTitle: analysis.video.title,
-        claim: forecast.claim,
-        speaker: forecast.speaker,
-        horizon: forecast.horizon,
-        statedConfidence: forecast.confidence,
-        evidence: forecast.evidence,
-        confirmingSignals: forecast.confirming_signals,
-        falsifyingSignals: forecast.falsifying_signals,
-        timestamp: forecast.timestamp,
-        status: 'open',
-        reviews: []
-      })
-    }
-  }
-
-  await writeFile(path, JSON.stringify(journal, null, 2), 'utf8')
-  return path
-}
-
-export async function updateCompanyLearning (date, analyses) {
-  const learningFolder = paths.learning
-  const thesesFolder = resolve(learningFolder, 'company-theses')
-  await mkdir(thesesFolder, { recursive: true })
-  const watchlist = await readJson(resolve(root, 'watchlist.json'), { companies: [] })
-  const candidatesPath = resolve(learningFolder, 'research-candidates.json')
-  const candidates = await readJson(candidatesPath, { companies: [] })
-  const candidateMap = new Map(candidates.companies.map(item => [item.key, item]))
-
-  const watched = new Map()
-  for (const item of watchlist.companies || []) {
-    const normalized = typeof item === 'string' ? { name: item, ticker: '' } : item
-    watched.set(slugify(normalized.ticker || normalized.name), normalized)
-  }
-
-  for (const analysis of analyses) {
-    for (const company of analysis.companies || []) {
-      const key = slugify(company.ticker || company.name)
-      const evidence = {
-        date,
-        source: analysis.video.source,
-        videoId: analysis.video.id,
-        videoTitle: analysis.video.title,
+  for (const watched of watchlist) {
+    const thesis = await readJson(thesisPath(watched), newThesis(watched))
+    const known = new Set(thesis.evidence.map(item => item.videoId))
+    for (const { card, company } of mentions) {
+      if (known.has(card.video.id) || !isSameCompany(watched, company)) continue
+      known.add(card.video.id)
+      thesis.evidence.push({
+        date: card.day,
+        source: card.video.source,
+        videoId: card.video.id,
+        videoTitle: card.video.title,
         direction: company.direction,
         why: company.why,
         thesisImpact: company.thesis_impact,
-        metricsToWatch: company.metrics_to_watch
-      }
-
-      if (watched.has(key)) {
-        const path = resolve(thesesFolder, `${key}.json`)
-        const configured = watched.get(key)
-        const thesis = await readJson(path, {
-          name: configured.name || company.name,
-          ticker: configured.ticker || company.ticker,
-          status: 'watchlist',
-          thesis: '',
-          risks: [],
-          invalidationConditions: [],
-          evidence: []
-        })
-        if (!thesis.evidence.some(item => item.date === date && item.videoId === analysis.video.id)) {
-          thesis.evidence.push(evidence)
-        }
-        await writeFile(path, JSON.stringify(thesis, null, 2), 'utf8')
-      } else if (company.thesis_impact === 'material' || company.thesis_impact === 'potentially_material') {
-        const existing = candidateMap.get(key) || {
-          key,
-          name: company.name,
-          ticker: company.ticker,
-          mentions: 0,
-          lastSeen: date,
-          reasons: []
-        }
-        existing.mentions += 1
-        existing.lastSeen = date
-        if (!existing.reasons.includes(company.why)) existing.reasons.push(company.why)
-        existing.reasons = existing.reasons.slice(-5)
-        candidateMap.set(key, existing)
-      }
+        metricsToWatch: company.metrics_to_watch || []
+      })
     }
+    thesis.evidence.sort((a, b) => a.date.localeCompare(b.date))
+    await writeJson(thesisPath(watched), thesis)
   }
 
-  candidates.companies = [...candidateMap.values()]
+  const candidates = new Map()
+  for (const { card, company } of mentions) {
+    if (!['material', 'potentially_material'].includes(company.thesis_impact)) continue
+    if (watchlist.some(watched => isSameCompany(watched, company))) continue
+    const key = slugify(ticker(company) || plainName(company))
+    const entry = candidates.get(key) || { key, name: company.name, ticker: ticker(company), videos: new Set(), reasons: [] }
+    entry.videos.add(card.video.id)
+    entry.lastSeen = card.day
+    entry.reasons = [...new Set([...entry.reasons, company.why])].slice(-5)
+    candidates.set(key, entry)
+  }
+  const companies = [...candidates.values()]
+    .map(({ videos, ...entry }) => ({ ...entry, mentions: videos.size }))
     .sort((a, b) => b.mentions - a.mentions || b.lastSeen.localeCompare(a.lastSeen))
-  await writeFile(candidatesPath, JSON.stringify(candidates, null, 2), 'utf8')
-  return { thesesFolder, candidatesPath }
+  await writeJson(candidatesPath, { companies })
 }
 
-export { slugify }
+export function newThesis (company) {
+  return { name: company.name, ticker: company.ticker || '', status: 'watchlist', thesis: '', risks: [], invalidationConditions: [], evidence: [] }
+}

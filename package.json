@@ -9,27 +9,27 @@
   },
   "scripts": {
     "start": "node ./src/cli.js",
+    "daily": "node ./src/daily.js",
+    "markets": "node ./src/markets.js",
     "sync": "node ./src/sync_all.js",
     "sync:podcasts": "node ./src/sync_podcasts.js",
     "sync:reddit": "node ./src/sync_reddit.js",
     "sync:bloomberg": "node ./src/sync_channel.js",
-    "update:yt-dlp": "node -e \"const p=require('youtube-dl-exec').constants.YOUTUBE_DL_PATH;require('node:child_process').spawnSync(p,['-U'],{stdio:'inherit'})\"",
+    "update:yt-dlp": "node --input-type=module -e \"import { ytdlp } from './src/lib/transcript.js'; console.log(await ytdlp(['-U']))\"",
+    "raport": "node ./src/analyze.js",
     "analyze": "node ./src/analyze.js",
-    "raport": "node ./src/report_existing.js",
-    "analyze:only": "node ./src/report_existing.js",
-    "daily": "node ./src/daily.js",
     "weekly": "node ./src/weekly_review.js",
     "watchlist": "node ./src/watchlist.js",
     "company": "node ./src/company_report.js",
-    "check": "node --check ./src/cli.js && node --check ./src/sync_channel.js && node --check ./src/sync_podcasts.js && node --check ./src/sync_reddit.js && node --check ./src/sync_all.js && node --check ./src/lib/codex.js && node --check ./src/lib/claude.js && node --check ./src/lib/engine.js && node --check ./src/lib/project.js && node --check ./src/lib/settings.js && node --check ./src/lib/time.js && node --check ./src/lib/reddit.js && node --check ./src/lib/learning.js && node --check ./src/lib/relevance.js && node --check ./src/lib/local_brief.js && node --check ./src/lib/transcript.js && node --check ./src/analyze_videos.js && node --check ./src/analyze_daily.js && node --check ./src/analyze.js && node --check ./src/report_existing.js && node --check ./src/render_daily.js && node --check ./src/weekly_review.js && node --check ./src/render_weekly.js && node --check ./src/watchlist.js && node --check ./src/company_report.js && node --check ./src/make_report.js && node --check ./src/daily.js",
-    "test": "node --test ./test/*.test.js"
+    "check": "npm test",
+    "test": "node --test"
   },
   "dependencies": {
     "pdfkit": "^0.19.1",
     "youtube-dl-exec": "^3.1.8"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
   },
   "devDependencies": {
     "@openai/codex": "^0.142.0"
