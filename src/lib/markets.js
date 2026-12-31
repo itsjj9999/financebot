@@ -4,12 +4,13 @@
 import './env.js'
 
 // What to show, in this order. "about" explains it in everyday words.
+// closeHour: the last trading hour in New York, for when only hourly prices exist.
 const MARKETS = [
   { symbol: '.SPX', name: 'S&P 500', about: '500 big US companies' },
   { symbol: '.IXIC', name: 'Nasdaq', about: 'US, mostly technology' },
   { symbol: '.STOXX', name: 'STOXX Europe 600', about: '600 European companies' },
   { symbol: '.N225', name: 'Nikkei 225', about: 'big Japanese companies' },
-  { symbol: '@LCO.1', name: 'Brent oil', about: 'one barrel; drives fuel prices', sign: '$', decimals: 2 },
+  { symbol: '@LCO.1', name: 'Brent oil', about: 'one barrel; drives fuel prices', sign: '$', decimals: 2, closeHour: 14 },
   { symbol: '@GC.1', name: 'Gold', about: 'one ounce; where worried money hides', sign: '$' },
   { symbol: 'US10Y', name: 'US 10-year rate', about: 'what the US pays to borrow; pulls loan rates along', rate: true },
   { symbol: 'EUR=', name: 'Euro', about: 'one euro in dollars', sign: '$', decimals: 3 },
@@ -34,12 +35,31 @@ async function getJson (url) {
 const number = value => Number(String(value ?? '').replace(/[,%$]/g, ''))
 const compact = date => date.replaceAll('-', '')
 
-async function dailyCloses (symbol, today) {
+async function pastPrices (symbol, size, today) {
   const from = `${Number(today.slice(0, 4)) - 1}1201`
-  const url = `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(symbol)}/1D/${from}000000/${compact(today)}235959/adjusted/EST5EDT.json`
+  const url = `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(symbol)}/${size}/${from}000000/${compact(today)}235959/adjusted/EST5EDT.json`
   return ((await getJson(url)).barData?.priceBars || [])
-    .map(bar => ({ date: bar.tradeTime.slice(0, 8), close: number(bar.close) }))
+    .map(bar => ({ date: bar.tradeTime.slice(0, 8), hour: Number(bar.tradeTime.slice(8, 10)), close: number(bar.close) }))
     .filter(bar => bar.close > 0)
+}
+
+// One price per day out of hourly prices: the last one up to the closing hour.
+export function closesFromHours (bars, closeHour) {
+  return [...new Map(bars.filter(bar => bar.hour <= closeHour).map(bar => [bar.date, { date: bar.date, close: bar.close }])).values()]
+}
+
+// The daily list for oil is sometimes empty. The hourly one goes back about three months.
+async function dailyCloses ({ symbol, closeHour }, today) {
+  const days = await pastPrices(symbol, '1D', today)
+  return days.length || !closeHour ? days : closesFromHours(await pastPrices(symbol, '1H', today), closeHour)
+}
+
+// Oil and gold quotes carry the official last close, which beats one from the list.
+export function withOfficialClose (closes, quote) {
+  const close = number(quote?.settlePrice)
+  if (!quote?.settleDate || !(close > 0)) return closes
+  const date = compact(quote.settleDate)
+  return [...closes.filter(bar => bar.date !== date), { date, close }].sort((a, b) => a.date.localeCompare(b.date))
 }
 
 // "+1.2%", or "+0.03 points" for an interest rate.
@@ -111,7 +131,7 @@ export async function scanMarkets (companies = []) {
     const quotes = new Map([answer.FormattedQuoteResult?.FormattedQuote].flat().filter(Boolean).map(quote => [quote.symbol, quote]))
     const rows = await Promise.all(markets.map(async market => {
       const quote = quotes.get(market.symbol)
-      const closes = await dailyCloses(market.symbol, today).catch(() => [])
+      const closes = withOfficialClose(await dailyCloses(market, today).catch(() => []), quote)
       return describeMarket(market.company ? { ...market, sign: SIGNS[quote?.currencyCode] } : market, quote, closes, today)
     }))
     return { takenAt, rows: rows.filter(Boolean) }

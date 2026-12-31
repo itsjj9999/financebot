@@ -16,10 +16,12 @@ const CHANNEL = 'https://example.com/news'
 // brief, AI_FAILS=item on every item.
 const STAND_IN = `#!/usr/bin/env node
 import fs from 'node:fs'
+if (process.argv[2] === 'auth' && process.env.AI_FAILS === 'signed-out') { console.log('{"loggedIn": false}'); process.exit(1) }
 if (process.argv[2] === 'auth') { console.log('{"loggedIn": true}'); process.exit() }
 const question = fs.readFileSync(0, 'utf8')
 const isBrief = question.startsWith('Write a short daily brief')
 fs.appendFileSync(process.env.AI_LOG, isBrief ? 'brief\\n' : 'item\\n')
+if (process.env.AI_FAILS === 'expired') { console.log(JSON.stringify({ is_error: true, result: 'Not logged in \u00b7 Please run /login' })); process.exit(1) }
 if (process.env.AI_FAILS === (isBrief ? 'brief' : 'item')) { console.log(JSON.stringify({ is_error: true, result: 'usage limit reached' })); process.exit(1) }
 const format = JSON.parse(question.split('<format>')[1].split('</format>')[0])
 const fill = rule => rule.enum ? rule.enum.at(-1)
@@ -156,4 +158,19 @@ test('news behind a backup version is used the next day, news in a real brief is
   assert.deepEqual(run(root, { date: '2026-12-03' }).brief.made.cards, ['monday', 'tuesday'])
   gather(root, 'wednesday', { day: '2026-12-04' })
   assert.deepEqual(run(root, { date: '2026-12-04' }).brief.made.cards, ['wednesday'])
+})
+
+test('a missing or expired login is called that, and not a usage limit', options, t => {
+  const root = setup()
+  t.after(() => rmSync(resolve(root, '..'), { recursive: true }))
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) gather(root, id)
+  for (const fails of ['signed-out', 'expired']) {
+    const { status, output, brief } = run(root, { fails })
+    assert.equal(status, 1)
+    assert.match(output, /not signed in\. Run "claude auth login"/)
+    assert.doesNotMatch(output, /at its limit/)
+    assert.equal(brief, false)
+  }
+  assert.match(run(root, { fails: 'item' }).output, /at its limit/)
+  assert.equal(run(root).brief.made.cards.length, 6, 'after signing in, nothing is lost')
 })

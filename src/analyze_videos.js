@@ -93,11 +93,11 @@ async function main () {
 
   console.log(`Reading ${fresh.length} item(s), ${AT_ONCE} at a time...`)
   let count = 0
-  let limitReached = false
+  let stopped = '' // why it makes no sense to ask the AI again
   const read = await inParallel(fresh, AT_ONCE, async item => {
     const failed = `${item.source}: ${item.title}`
     const earlier = cardPath(item.day || date, item)
-    if (limitReached) return await exists(earlier) ? { file: earlier } : { failed }
+    if (stopped) return await exists(earlier) ? { file: earlier } : { failed }
     try {
       const { file, card } = await readItem(item, settings)
       count += 1
@@ -106,7 +106,8 @@ async function main () {
     } catch (error) {
       count += 1
       console.error(`${count}/${fresh.length} FAILED     ${failed}\n    ${error.message.split('\n')[0]}`)
-      if (/\blimit\b|credit|log(ged)? ?in/i.test(error.message)) limitReached = true
+      if (/signed in|log(ged)? ?in/i.test(error.message)) stopped = error.message.split('\n')[0]
+      else if (/\blimit\b|credit/i.test(error.message)) stopped = 'Your AI subscription is at its limit. Run the bot again later.'
       // A failed second try must not throw away the notes that were already there.
       return await exists(earlier) ? { file: earlier } : { failed }
     }
@@ -114,7 +115,7 @@ async function main () {
 
   const files = read.filter(result => result.file).map(result => portablePath(result.file))
   const failed = read.filter(result => result.failed).map(result => result.failed)
-  if (limitReached) console.log('Stopped early: your AI subscription is at its limit. Run the bot again later; finished items are kept.')
+  if (stopped) console.log(`Stopped early. ${stopped} Everything gathered so far is kept.`)
   if (!files.length) throw new Error('The AI could not read any item. See the messages above.')
   await writeJson(manifestPath(date), { date, generatedAt: new Date().toISOString(), analyses: files, failed })
   if (failed.length) console.log(`${failed.length} item(s) could not be read. The next run tries them again.`)

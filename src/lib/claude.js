@@ -8,6 +8,7 @@ import process from 'node:process'
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-6'
 const EFFORT = process.env.CLAUDE_EFFORT || 'medium'
 const TIME_LIMIT_MINUTES = 10
+const SIGN_IN = 'Claude is not signed in. Run "claude auth login", approve it in the browser, then run the bot again.'
 
 // The bot reads text written by strangers, so the AI that reads it gets no
 // tools, no connectors, no personal settings and no memory. It can only answer.
@@ -48,7 +49,7 @@ function runClaude (args, input = '') {
 export async function checkClaudeLogin () {
   const { stdout } = await runClaude(['auth', 'status'])
   if (/"loggedIn"\s*:\s*false/.test(stdout)) {
-    throw new Error('Claude is not signed in. Run "claude" once, complete the login, then try again.')
+    throw new Error(SIGN_IN)
   }
 }
 
@@ -65,6 +66,8 @@ export async function askClaude (question) {
     throw new Error(`Claude stopped with code ${code}: ${(stderr || stdout).trim().split('\n')[0] || 'no message'}`)
   }
   if (reply.is_error || typeof reply.result !== 'string') {
+    // An expired login only shows up here: until then Claude still says it is signed in.
+    if (/not logged in|\/login|authenticat|oauth/i.test(reply.result)) throw new Error(SIGN_IN)
     throw new Error(`Claude could not answer: ${reply.result || reply.subtype || 'no reason given'}`)
   }
   return { text: reply.result, model: Object.keys(reply.modelUsage || {}).join(', ') || MODEL }
