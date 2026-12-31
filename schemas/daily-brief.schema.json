@@ -17,7 +17,7 @@
           "what_happened": { "type": "string", "description": "Two sentences at most: who did what, where and when." },
           "why_it_matters": { "type": "string", "description": "One sentence." },
           "everyday_meaning": { "type": "string", "description": "One sentence on how this can reach an ordinary household: fuel, food, loans, savings, pensions, jobs or travel. If it will not, write: Nothing you will notice for now." },
-          "confidence": { "type": "string", "description": "high only if several outlets agree on the main fact.", "enum": ["low", "medium", "high"] }
+          "confidence": { "type": "string", "description": "high: several outlets agree on the main fact, or an established news outlet reports as fact something done in public that is on record, such as a signed law, a published document or an official decision. One outlet is enough for that. medium: the main fact rests on one side's claim, unnamed sources, or something that may still happen. low: thin or doubtful evidence. Judge the main fact, not the forecasts around it.", "enum": ["low", "medium", "high"] }
         }
       }
     },

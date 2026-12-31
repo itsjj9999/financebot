@@ -61,6 +61,10 @@ These come from things that really went wrong. Please keep them.
   strangers, so it can only answer with text (`src/lib/claude.js`).
 - **Name the exact model.** A short name such as `opus` means whatever the
   installed Claude program knows, which can be an old one.
+- **An expired login looks fine until the first question.** Then Claude answers
+  "not logged in". That is not the same as reaching the limit, so say which it is.
+- **The daily price list for oil can be empty.** The bot then uses the hourly
+  prices and the official last close (`src/lib/markets.js`).
 - **Prices come from a program, not from the AI.** The AI may explain the table,
   but numbers for those markets are only taken from it.
 
